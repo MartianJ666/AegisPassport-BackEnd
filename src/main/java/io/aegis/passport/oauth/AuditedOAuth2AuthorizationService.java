@@ -4,8 +4,6 @@ import io.aegis.passport.audit.AuditLogService;
 import io.aegis.passport.client.OAuthClientRepository;
 import io.aegis.passport.client.entity.OAuthClient;
 import jakarta.servlet.http.HttpServletRequest;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.Map;
 import org.springframework.security.oauth2.core.OAuth2AccessToken;
 import org.springframework.security.oauth2.server.authorization.OAuth2Authorization;
 import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationCode;
@@ -18,35 +16,53 @@ import org.springframework.web.context.request.ServletRequestAttributes;
  * Delegating {@link OAuth2AuthorizationService} that records an audit entry every
  * time an authorization code is issued — i.e. a user authorized a login to a
  * connected app. Covers both the consent-submission path and the silent re-login
- * path (existing consent). The underlying store remains the in-memory service.
+ * path (existing consent). Grants and lifecycle events share a database transaction.
  */
-public class AuditedOAuth2AuthorizationService implements OAuth2AuthorizationService {
+public class AuditedOAuth2AuthorizationService implements OAuth2AuthorizationService, io.aegis.passport.contracts.OAuthGrantRevocation {
 
-
-    private final OAuth2AuthorizationService delegate;
+    private final OAuthGrantStore delegate;
     private final AuditLogService auditLogService;
     private final OAuthClientRepository clientRepo;
-    private final io.aegis.passport.user.UserRepository users;
-    private final Map<String, OAuth2Authorization> tracked = new ConcurrentHashMap<>();
-    private final Map<String, String> authorizationSessions = new ConcurrentHashMap<>();
+    private final OAuthGrantGuard guard;
 
-    public AuditedOAuth2AuthorizationService(OAuth2AuthorizationService delegate,
+    public AuditedOAuth2AuthorizationService(OAuthGrantStore delegate,
                                              AuditLogService auditLogService,
                                              OAuthClientRepository clientRepo,
-                                             io.aegis.passport.user.UserRepository users) {
+                                             OAuthGrantGuard guard) {
         this.delegate = delegate;
         this.auditLogService = auditLogService;
         this.clientRepo = clientRepo;
-        this.users = users;
+        this.guard = guard;
     }
 
     @Override
     public void save(OAuth2Authorization authorization) {
-        delegate.save(authorization);
-        tracked.put(authorization.getId(), authorization);
-        HttpServletRequest activeRequest = currentRequest();
-        if (activeRequest != null && activeRequest.getAttribute("passport.session-id") instanceof String sid) {
-            authorizationSessions.put(authorization.getId(), sid);
+        var newCode = authorization.getToken(OAuth2AuthorizationCode.class);
+        boolean issuingCode = newCode != null && !newCode.isInvalidated() && authorization.getAccessToken() == null;
+        var request = currentRequest();
+        String sid = request == null ? null : io.aegis.passport.session.SessionService.sessionId(request);
+        boolean interactive = issuingCode || newCode == null && authorization.getAccessToken() == null
+                && !org.springframework.security.oauth2.core.AuthorizationGrantType.CLIENT_CREDENTIALS.equals(
+                        authorization.getAuthorizationGrantType());
+        try {
+            guard.store(authorization, interactive, sid, () -> delegate.save(authorization));
+        } catch (org.springframework.security.oauth2.core.OAuth2AuthenticationException ex) {
+            if (!interactive) throw ex;
+            // SAS expects a request-specific exception. Redirect only to the URI
+            // from the authorization request it already validated.
+            var original = authorization.<org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest>
+                    getAttribute(org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest.class.getName());
+            org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationToken failed = null;
+            if (original != null) {
+                org.springframework.security.core.Authentication principal = authorization.getAttribute(java.security.Principal.class.getName());
+                if (principal == null) principal = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                        authorization.getPrincipalName(), null);
+                failed = new org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationToken(
+                        original.getAuthorizationUri(), original.getClientId(), principal,
+                        original.getRedirectUri(), original.getState(), original.getScopes(), original.getAdditionalParameters());
+            }
+            throw new org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationException(
+                    ex.getError(), failed);
         }
         // A fresh (non-invalidated) authorization code with no access token yet is
         // the code-issuance moment. The later token exchange re-saves with the code
@@ -111,31 +127,16 @@ public class AuditedOAuth2AuthorizationService implements OAuth2AuthorizationSer
     @Override
     public void remove(OAuth2Authorization authorization) {
         delegate.remove(authorization);
-        tracked.remove(authorization.getId());
-        authorizationSessions.remove(authorization.getId());
     }
 
-    /** Revokes active in-memory OAuth authorizations tied to a Passport device session. */
+    @Override
     public int revokeBySession(String sessionId) {
-        int count = 0;
-        for (var entry : authorizationSessions.entrySet()) {
-            if (sessionId.equals(entry.getValue())) {
-                OAuth2Authorization authorization = tracked.get(entry.getKey());
-                if (authorization != null) { remove(authorization); count++; }
-            }
-        }
-        return count;
+        return delegate.revokeBySession(sessionId);
     }
 
-    /** Revokes all tracked OAuth authorizations except the current Passport session. */
+    @Override
     public int revokeAllExceptSession(String currentSessionId) {
-        int count = 0;
-        for (var authorization : tracked.values()) {
-            if (currentSessionId == null || !currentSessionId.equals(authorizationSessions.get(authorization.getId()))) {
-                remove(authorization); count++;
-            }
-        }
-        return count;
+        return delegate.revokeAllExceptSession(currentSessionId);
     }
 
     @Override
@@ -150,34 +151,21 @@ public class AuditedOAuth2AuthorizationService implements OAuth2AuthorizationSer
 
     private OAuth2Authorization current(OAuth2Authorization authorization) {
         if (authorization == null) return null;
-        org.springframework.security.core.Authentication original = authorization.getAttribute(java.security.Principal.class.getName());
-        if (original != null && original.getPrincipal() instanceof io.aegis.passport.security.PassportUserPrincipal principal) {
-            // A username can change or be reused. Bind tokens to the original ID,
-            // and recheck lifecycle/ACL before codes, tokens or refresh grants are used.
-            var user = users.findByUsername(authorization.getPrincipalName()).orElse(null);
-            var client = clientRepo.findById(Long.parseLong(authorization.getRegisteredClientId())).orElse(null);
-            if (user == null || !principal.getId().equals(user.getId()) || user.isNeedsSetup()
-                    || !java.util.Objects.equals(user.getPassword(), principal.getPassword())
-                    || !io.aegis.passport.client.ClientAccessPolicy.allowed(client, user)) {
-                remove(authorization);
-                return null;
-            }
+        if (!guard.current(authorization)) {
+            remove(authorization);
+            return null;
         }
         return authorization;
     }
 
+    @Override
     public int revokeByPrincipal(String username, String clientId) {
-        String registeredId = clientId == null ? null : clientRepo.findByClientId(clientId).map(c -> c.getId().toString()).orElse("");
-        int count = 0;
-        for (var authorization : tracked.values()) {
-            if (username.equals(authorization.getPrincipalName()) && (registeredId == null || registeredId.equals(authorization.getRegisteredClientId()))) {
-                remove(authorization); count++;
-            }
-        }
-        return count;
+        if (clientId == null) return delegate.revokeByPrincipal(username, null);
+        return clientRepo.findByClientId(clientId)
+                .map(c -> delegate.revokeByPrincipal(username, c.getId())).orElse(0);
     }
 
-    @org.springframework.transaction.event.TransactionalEventListener
+    @org.springframework.context.event.EventListener
     public void revokeDeviceGrants(io.aegis.passport.session.SessionService.RevokedSessions event) {
         for (String id : event.sessionIds()) revokeBySession(id);
     }

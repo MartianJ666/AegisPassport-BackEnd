@@ -1,6 +1,5 @@
 package io.aegis.passport.security;
 
-import io.aegis.passport.config.PassportProperties;
 import io.aegis.passport.rbac.PermissionResolver;
 import io.aegis.passport.user.UserRepository;
 import io.aegis.passport.user.entity.User;
@@ -30,8 +29,7 @@ public class PassportUserDetailsService implements UserDetailsService {
                         .orElseThrow(() -> new UsernameNotFoundException("用户不存在：" + username)));
         // Effective permission codes are loaded eagerly and baked into the principal
         // so every subsequent authority check is just a Set.contains() — no extra DB hits.
-        var permissions = permissionResolver.effectivePermissions(user.getId());
-        var roles = permissionResolver.roleCodes(user.getId());
-        return new PassportUserPrincipal(user, roles, permissions);
+        var access = permissionResolver.resolve(user.getId());
+        return new PassportUserPrincipal(user, access.roles(), access.permissions());
     }
 }

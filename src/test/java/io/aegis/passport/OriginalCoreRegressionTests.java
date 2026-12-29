@@ -34,6 +34,7 @@ class OriginalCoreRegressionTests {
  @Autowired UserService service;
  @Autowired VerificationCodeService codes;
  @Autowired SessionService sessions;
+ @Autowired io.aegis.passport.security.SessionProofs proofs;
  @Autowired JwtTokenProvider tokens;
  @Autowired SystemConfigService config;
  @Autowired ExternalLoginService external;
@@ -68,6 +69,10 @@ class OriginalCoreRegressionTests {
  }
  @Test void changingPasswordKeepsCurrentDeviceAndRevokesOtherDevices() throws Exception {
   var u=account("change-password-regression");var current=sessions.create(u,new MockHttpServletRequest(),"TEST");var other=sessions.create(u,new MockHttpServletRequest(),"TEST");
+  mvc.perform(post("/api/user/change-password").header("Authorization","Bearer "+jwt(u,current)).contentType("application/json").content("{\"oldPassword\":\"fixture-password\",\"newPassword\":\"new-fixture-password\"}"))
+   .andExpect(status().is(428)).andExpect(jsonPath("$.errorCode").value("RECENT_AUTH_REQUIRED"));
+  assertTrue(sessions.active(other.getId(),u.getId()));
+  proofs.mark(u.getId(),current.getId(),"PASSWORD");
   mvc.perform(post("/api/user/change-password").header("Authorization","Bearer "+jwt(u,current)).contentType("application/json").content("{\"oldPassword\":\"fixture-password\",\"newPassword\":\"new-fixture-password\"}"))
    .andExpect(status().isOk());assertTrue(sessions.active(current.getId(),u.getId()));assertFalse(sessions.active(other.getId(),u.getId()));
  }

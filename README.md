@@ -1,26 +1,24 @@
 # AegisPassport-BackEnd
 
 [![Java](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)](https://openjdk.org/)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.x-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
-[![Spring Security](https://img.shields.io/badge/Spring%20Security-OAuth2%20%2F%20OIDC-6DB33F?logo=springsecurity&logoColor=white)](https://spring.io/projects/spring-security)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.1-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
+[![Spring Security](https://img.shields.io/badge/Spring%20Security-7.2.1-6DB33F?logo=springsecurity&logoColor=white)](https://spring.io/projects/spring-security)
 [![Flyway](https://img.shields.io/badge/Flyway-DB%20Migration-CC0200?logo=flyway&logoColor=white)](https://flywaydb.org/)
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](./LICENSE)
 
-**AegisPassport** 统一身份认证与账户管理后端服务，基于 **Java 21**、**Spring Boot** 与 **Spring Security** 构建，完整实现标准 **OAuth 2.0** 与 **OpenID Connect (OIDC)** 身份提供商（IdP）能力。配套前端仓库为 [AegisPassport-FrontEnd](https://github.com/MartianJ666/AegisPassport-FrontEnd)。
+**AegisPassport** 提供统一登录、OAuth 2.0 / OpenID Connect、账号治理和应用授权。配套前端见 [AegisPassport-FrontEnd](https://github.com/MartianJ666/AegisPassport-FrontEnd)。
 
----
+**1.2.1 · 2026 年 12 月 29 日**　[更新日志与升级步骤](CHANGELOG.md) · [环境变量模板](.env.example) · [撤权回执接入](src/main/java/io/aegis/passport/integration/README.md)
 
-## 核心特性与安全架构
+> 从 1.0.0 升级时，请先备份数据库和上传目录，配置独立的 `PASSPORT_OAUTH_GRANTS_KEY`，并核对前端是否支持近期验证和账号确认。使用持久数据库时，缺少授权密钥或密钥与数据库不匹配都会阻止启动。
 
-- **标准 OAuth 2.0 / OIDC 服务**：支持授权码模式（强制/可选 PKCE `S256`）、OIDC Discovery 元数据自动发现、动态 JWKS 非对称签名密钥管理、授权同意（Consent）、多账号切换与令牌撤销。
-- **纵深防御安全机制**：
-  - **传输层密码加密**：提供临时 RSA 公钥端点（`/api/auth/rsa/public-key`），防止明文密码在非可信链路或代理日志中暴露。
-  - **配置信封加密（Envelope Encryption）**：上游第三方 OIDC 客户端密钥使用独立主密钥（`THIRD_PARTY_CONFIG_ENVELOPE_KEY`）加密后落库存储。
-  - **独立授权域 CSRF 防护**：内置 `ConsentCsrfOriginFilter`，在拆分授权域名部署模式下严格校验 `Origin` / `Referer` 边界。
-  - **凭证版本控制（Credentials Version）**：修改密码或管理员强制重置后递增用户凭证版本，使全平台历史会话与令牌即时失效。
-  - **防暴力破解与异常拦截**：内置登录失败频率限制（Login Throttle）与安全违规事件检测拦截。
-- **多维度应用访问控制策略**：支持按「组织架构 + RBAC 角色 + 个人特例规则（支持有效期）」统一判定用户对各 OAuth 应用的访问权限。
-- **全链路审计与可观测性**：基于 AOP 切面（`@Audit`）记录关键账号变更、OAuth 授权与安全事件，支持 IPv6 记录、页面访问统计及 CSV 导出。
+## 核心功能
+
+- **单点登录**支持授权码、PKCE S256、OIDC Discovery、JWKS、账号选择和授权同意。授权记录与一次性流程票据加密保存在数据库中，可跨实例接续。刷新令牌轮换后，旧令牌失效。
+- **身份验证**支持管理员登记通行密钥、生成一次性恢复码和敏感操作前的近期验证。用户自行修改密码后保留当前设备，撤销其他设备及原有 OAuth 授权。管理员重置密码会注销该账号的全部设备。
+- **访问治理**支持组织范围内的角色、调动前的权限预览、临时授权审批、离职撤权和应用回执。API 密钥支持使用范围、有效期、轮换和服务账号负责人交接。
+- **权限查询**实时读取角色关系和有效的个人授权。可选 Redis 缓存只保存带签名的权限 ID 与代码对照表。详情见[缓存配置](CHANGELOG.md#redis)。
+- **通用业务**支持邮件验证码、自助注册、上游 OIDC 登录、登录背景、定向公告、设备管理和关键操作审计。所有认证和管理请求都应通过 HTTPS 传输。
 
 ---
 
@@ -31,7 +29,7 @@
          │                                              │
          ├── 1. 重定向至 /oauth2/authorize ────────────▶│ (携带 client_id, state, code_challenge)
          │                                              ├── 2. 校验会话与应用访问策略 (Policy)
-         │                                              ├── 3. 跳转前端 /auth/login 或 /oauth2/consent
+         │                                              ├── 3. 登录、选择账号并按需进入同意页
          │                                              ├── 4. 用户完成登录 / 授权同意确认
          │◀── 5. 回调 redirect_uri?code=...&state=... ──┤
          │                                              │
@@ -55,12 +53,12 @@ cd AegisPassport-BackEnd
 # Linux / macOS
 ./gradlew bootRun
 
-# Windows CMD / PowerShell
-gradlew.bat bootRun
+# Windows PowerShell
+.\gradlew.bat bootRun
 ```
 
-- 默认激活 `local` profile，监听 `8421` 端口，已放行来自 `http://localhost:8420` 的跨域请求。
-- 开发模式内置 **H2 内存数据库** 与本地内存缓存，无需启动 MySQL 或 Redis 即可运行（注意：进程停止后内存数据将清空）。
+- 默认激活 `local` 配置，后端监听 `8421`，前端来源为 `http://localhost:8420`。访问 `http://localhost:8421/.well-known/openid-configuration` 可核对服务发现信息。
+- 开发模式使用 **H2 内存数据库** 和内存缓存。Gradle 从迁移文件生成本地 JDBC 表结构。进程停止后，开发数据和临时授权密钥会一并丢失。
 
 ### 3. 初始管理员账号配置
 
@@ -109,9 +107,9 @@ $env:BOOTSTRAP_ADMIN_PASSWORD = 'replace-with-your-own-password'
 
 ## 生产环境配置
 
-生产环境需激活 `docker` profile，依赖 **MySQL 8.0+** 与 **Redis**。数据库需提前创建（如 `CREATE DATABASE aegis_passport CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`），表结构（`V1` ~ `V13`）将在启动时由 **Flyway** 自动初始化。
+使用 `docker` 配置连接 **MySQL 8.4** 与 **Redis**。先创建使用 `utf8mb4` 的数据库。新库由 Flyway 从 `B8` 初始化并迁移到 `V23`。已有 `V13` 的通用版按顺序执行 `V16–V23`，无需创建 `V14` 或 `V15`。
 
-> `.env.example` 为环境变量模板，Spring Boot 不会自动加载该文件。裸机运行 JAR 时请通过 Systemd / Supervisor 注入环境变量；Docker 部署时请使用 `--env-file .env`。
+复制 [.env.example](.env.example) 后填写本环境的值。Spring Boot 不会自动读取 `.env`，直接运行 JAR 时请通过进程管理器注入环境变量。容器可使用 `--env-file .env`。
 
 ### 环境变量清单
 
@@ -125,7 +123,12 @@ $env:BOOTSTRAP_ADMIN_PASSWORD = 'replace-with-your-own-password'
 | `SPRING_REDIS_PORT` | 否 | Redis 端口，默认 `6379` |
 | `SPRING_DATA_REDIS_PASSWORD` | 否 | Redis 认证密码（若启用） |
 | `SPRING_DATA_REDIS_DATABASE` | 否 | Redis 数据库索引，默认 `0` |
-| `JWT_SECRET` | 是 | 固定的内部会话 JWT 签名密钥（至少 32 字节） |
+| `PASSPORT_OAUTH_GRANTS_KEY` | 是 | 独立的 32 字节随机密钥，以标准 Base64 编码。所有实例共用，与备份配套保存 |
+| `PASSPORT_ROLE_CACHE_ENABLED` | 否 | 默认 `false`，启用时要求 `CACHE_PROVIDER=redis` |
+| `PASSPORT_ROLE_CACHE_SIGNING_KEY` | 条件 | 启用权限字典时必填，32 字节随机值编码为 64 个小写十六进制字符 |
+| `PASSPORT_PASSKEYS_ORIGIN` | 否 | 进行 WebAuthn 验证的前端来源，默认沿用 `FRONTEND_URL`。需为 HTTPS 或本地开发的 HTTP localhost，不带路径和尾斜杠 |
+| `PASSPORT_DELIVERY_APPS` | 否 | 默认空，按需填写以逗号分隔的回执适配器，见[接入说明](src/main/java/io/aegis/passport/integration/README.md) |
+| `JWT_SECRET` | 是 | 固定的内部会话 JWT 签名密钥（至少 32 个字符） |
 | `THIRD_PARTY_CONFIG_ENVELOPE_KEY` | 是 | 独立的 32 字节 Base64 密钥，用于信封加密存储上游 OIDC 客户端密钥 |
 | `OAUTH2_ISSUER` | 是 | Passport 认证服务的对外公开 HTTPS Origin（如 `https://passport.example.com`） |
 | `FRONTEND_URL` | 是 | 前端登录与管理界面的对外公开 Origin |
@@ -139,12 +142,18 @@ $env:BOOTSTRAP_ADMIN_PASSWORD = 'replace-with-your-own-password'
 
 ### 生成生产随机密钥
 
+首次配置时分别生成，保存在受控的密钥存储中。升级或重启时沿用原值。不要把密钥提交到版本库。
+
 ```bash
 # 生成 JWT_SECRET
 openssl rand -base64 48
 
-# 生成 THIRD_PARTY_CONFIG_ENVELOPE_KEY（32 字节 Base64）
+# 分别生成 PASSPORT_OAUTH_GRANTS_KEY 和 THIRD_PARTY_CONFIG_ENVELOPE_KEY
 openssl rand -base64 32
+openssl rand -base64 32
+
+# 只在启用权限字典时生成 PASSPORT_ROLE_CACHE_SIGNING_KEY
+openssl rand -hex 32
 ```
 
 ---
@@ -155,20 +164,20 @@ openssl rand -base64 32
 
 ```bash
 # 执行全量单元与集成回归测试，并构建可执行 Fat JAR
-./gradlew test bootJar
+./gradlew clean check bootJar
 
 # 直接运行 JAR
-java -jar build/libs/AegisPassport-BackEnd-1.0.0.jar
+java -jar build/libs/AegisPassport-BackEnd-1.2.1.jar
 ```
 
-回归测试使用隔离的 H2 数据库实例，覆盖注册权限控制、角色与组织准入策略、多设备会话管理、授权续接、账号切换、PKCE 校验及令牌撤销等核心链路。
+`check` 同时执行 Spring 依赖版本校验、模块边界检查和回归测试。测试使用隔离的 H2 数据库实例，覆盖注册权限控制、角色与组织准入策略、多设备会话管理、授权续接、账号切换、PKCE 校验及令牌撤销等核心链路。
 
 ### 2. Docker 镜像构建与运行
 
 仓库 `Dockerfile` 基于非 root 用户运行已打包的 JAR 文件：
 
 ```bash
-# 1. 构建镜像（确保已先执行 ./gradlew bootJar）
+# 1. 构建镜像（确保 build/libs 中只有本次构建的可执行 JAR）
 docker build -t aegis-passport-backend:local .
 
 # 2. 创建前后端通信桥接网络
@@ -200,10 +209,13 @@ docker run -d --name server \
 | `/oauth2/revoke` | 令牌撤销端点 |
 | `/userinfo` | OIDC 标准用户身份声明（Claims）端点 |
 | `/api/auth/*` | 账号登录、注册、验证码、RSA 公钥及第三方登录流程接口 |
+| `/api/verification` | 当前设备的近期验证、通行密钥与恢复码状态 |
+| `/api/admin/access/*` | 组织调动预览和特批申请 |
+| `/api/admin/lifecycle` | 账号变更与撤权进度 |
 | `/api/admin/*` | 受 RBAC 权限保护的系统与租户管理接口 |
 | `/swagger-ui.html` | OpenAPI / Swagger 在线接口文档 |
 
-> **已知部署限制**：当前版本中，OAuth 授权码（Authorization Code）与刷新令牌的授权状态存储于后端进程内存中，重启后端服务会导致未消费的授权码及活跃 OAuth 授权状态失效（用户基础账号、组织、角色及审计数据均持久化于 MySQL）。如需多副本水平扩展部署，需先扩展共享授权存储实现。
+**多实例部署**需要共享 MySQL、签名密钥和授权密钥。OAuth 授权与流程票据支持跨实例处理。WebAuthn 挑战和部分浏览器状态仍保存在发起请求的实例中，部署时应保留会话亲和性并验证完整登录流程。对外服务切换前，先验证授权码交换、刷新、退出与撤销。
 
 ---
 

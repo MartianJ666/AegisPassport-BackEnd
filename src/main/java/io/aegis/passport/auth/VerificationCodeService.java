@@ -14,7 +14,7 @@ import org.springframework.stereotype.Service;
 
 /** Single-use registration/profile email challenges; isolated from device challenges. */
 @Service @RequiredArgsConstructor
-public class VerificationCodeService {
+public class VerificationCodeService implements io.aegis.passport.contracts.VerificationCodes {
  private final StringRedisTemplate redis;
  private final SecureRandom random=new SecureRandom();
  @Value("${passport.cache.provider:memory}") private String cacheProvider="memory";

@@ -1,4 +1,4 @@
-package io.aegis.passport.oauth;
+package io.aegis.passport.consent;
 
 import io.aegis.passport.client.OAuthClientRepository;
 import io.aegis.passport.consent.OAuthConsentRepository;

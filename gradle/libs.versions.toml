@@ -1,0 +1,18 @@
+# Boot imports its matching BOM through dependency-management. Do not pin Spring modules individually.
+[versions]
+boot = "4.2.1"
+dependencyManagement = "1.1.7"
+jjwt = "0.12.6"
+springdoc = "3.1.0"
+bucket4j = "8.10.1"
+
+[plugins]
+boot = { id = "org.springframework.boot", version.ref = "boot" }
+dependencyManagement = { id = "io.spring.dependency-management", version.ref = "dependencyManagement" }
+
+[libraries]
+jjwt-api = { module = "io.jsonwebtoken:jjwt-api", version.ref = "jjwt" }
+jjwt-impl = { module = "io.jsonwebtoken:jjwt-impl", version.ref = "jjwt" }
+jjwt-jackson = { module = "io.jsonwebtoken:jjwt-jackson", version.ref = "jjwt" }
+springdoc = { module = "org.springdoc:springdoc-openapi-starter-webmvc-ui", version.ref = "springdoc" }
+bucket4j = { module = "com.bucket4j:bucket4j-core", version.ref = "bucket4j" }

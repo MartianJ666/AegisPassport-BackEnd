@@ -14,6 +14,10 @@ spring:
     # The disposable H2 development database uses the JPA model.
     # MySQL deployments apply the versioned Flyway migrations.
     enabled: false
+  sql:
+    init:
+      mode: embedded
+      schema-locations: classpath:db/local/schema.sql
   h2:
     console:
       enabled: true

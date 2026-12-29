@@ -9,7 +9,6 @@ import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -33,16 +32,17 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtTokenProvider tokenProvider;
     private final UserRepository userRepository;
     private final PermissionResolver permissionResolver;
+    @org.springframework.beans.factory.annotation.Autowired private SessionProofs proofs;
     private final io.aegis.passport.session.SessionService sessions;
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI();
         return path.startsWith("/.well-known/")
-                || (path.startsWith("/api/auth/") && !path.equals("/api/auth/logout")
-                    && !path.equals("/api/auth/register"))
-                || path.startsWith("/api/public/") || path.equals("/api/config/login")
-                || path.equals("/oauth-continue.js")
+                || path.equals("/api/rsa/public-key")
+                || java.util.Set.of("/api/auth/login", "/api/auth/send-verification-code").contains(path)
+                || path.startsWith("/api/public/")
+                || path.equals("/api/config/login") || path.equals("/oauth-continue.js")
                 || path.startsWith("/uploads/")
                 || path.equals("/logout")
                 || path.startsWith("/connect/")
@@ -66,25 +66,19 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             }
             String token = extractToken(request);
             String uri = request.getRequestURI();
-            boolean isAuthz = "/oauth2/authorize".equals(uri);
-            log.info("[JWT] uri={} hasToken={} validated={}", uri,
-                    StringUtils.hasText(token), token != null && tokenProvider.validate(token));
             if (StringUtils.hasText(token) && tokenProvider.validate(token)) {
                 Long userId = tokenProvider.extractUserId(token);
-                String username = tokenProvider.extractUsername(token);
                 User user = userRepository.findById(userId).orElse(null);
                 String sid = tokenProvider.extractSessionId(token);
                 if (user != null && user.isEnabled() && !user.isLocked() && !user.isBanned() && sessions.active(sid, userId)) {
                     request.setAttribute(io.aegis.passport.session.SessionService.SESSION_ATTRIBUTE, sid);
                     sessions.touch(sid);
-                    Set<String> permissions = permissionResolver.effectivePermissions(userId);
-                    Set<String> roles = permissionResolver.roleCodes(userId);
-                    PassportUserPrincipal principal = new PassportUserPrincipal(user, roles, permissions);
+                    var access = permissionResolver.resolve(userId);
+                    var principal = new PassportUserPrincipal(user, access.roles(), access.permissions());
                     var auth = new UsernamePasswordAuthenticationToken(
                             principal, null, principal.getAuthorities());
                     auth.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                     SecurityContextHolder.getContext().setAuthentication(auth);
-                    log.info("[JWT] established principal {} for uri={}", username, uri);
                     // Do not write the JWT principal into the HTTP session here. The
                     // account-confirm filter may have deliberately replaced the
                     // request identity for an OAuth temp-account flow.
@@ -105,9 +99,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         else {
                             request.setAttribute(io.aegis.passport.session.SessionService.SESSION_ATTRIBUTE, sid);
                             sessions.touch(sid);
-                            var freshPrincipal = new PassportUserPrincipal(currentUser,
-                                    permissionResolver.roleCodes(currentUser.getId()),
-                                    permissionResolver.effectivePermissions(currentUser.getId()));
+                            var access = permissionResolver.resolve(currentUser.getId());
+                            var freshPrincipal = new PassportUserPrincipal(currentUser, access.roles(), access.permissions());
                             SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
                                     freshPrincipal, null, freshPrincipal.getAuthorities()));
                         }
@@ -118,7 +111,24 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             // Never let an auth-context build error masquerade as "not logged in":
             // surface it at warn so a broken principal is visible in logs.
             clearAuthentication(request);
-            log.warn("[JWT] failed to establish security context: {}", ex.toString());
+            log.warn("[JWT] failed to establish security context: {}", ex.getClass().getSimpleName());
+        }
+        String sid=io.aegis.passport.session.SessionService.sessionId(request);
+        var principal=SecurityUtils.currentPrincipal();
+        String path=request.getRequestURI();
+        if(sid!=null && principal.isPresent() && !path.equals("/api/verification") && !path.startsWith("/api/verification/") &&
+                !path.equals("/api/auth/logout") && proofs.needsSecondFactor(principal.get().getId(),sid)) {
+            response.setHeader("Cache-Control","no-store");
+            if(path.equals("/oauth2/authorize")) {
+                String query=request.getQueryString();
+                String back=java.net.URLEncoder.encode(path+(query==null?"":"?"+query),java.nio.charset.StandardCharsets.UTF_8);
+                response.sendRedirect("/auth/verify-device?returnTo="+back);
+            } else {
+                response.setStatus(428);
+                response.setContentType("application/json;charset=UTF-8");
+                response.getWriter().write("{\"code\":428,\"errorCode\":\"MFA_REQUIRED\",\"message\":\"请完成通行密钥验证\"}");
+            }
+            return;
         }
         chain.doFilter(request, response);
     }

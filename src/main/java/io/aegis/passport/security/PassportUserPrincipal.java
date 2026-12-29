@@ -17,7 +17,7 @@ import org.springframework.security.core.userdetails.UserDetails;
  * authorities plus raw permission codes as authorities, so both Spring's
  * {@code hasRole} and our own {@code @RequirePermission} can read from one place.
  */
-public class PassportUserPrincipal implements UserDetails {
+public class PassportUserPrincipal implements UserDetails, io.aegis.passport.contracts.Actor {
 
     private final Long id;
     private final String username;
@@ -25,16 +25,24 @@ public class PassportUserPrincipal implements UserDetails {
     private final boolean enabled;
     private final boolean locked;
     private final boolean needsSetup;
+    private final long accessVersion;
     private final List<GrantedAuthority> authorities;
 
     public PassportUserPrincipal(User user, Collection<String> roleCodes,
                                  Collection<String> permissionCodes) {
+        this(user, roleCodes, permissionCodes, Instant.now());
+    }
+
+    /** Reloading a grant must preserve the original authentication time. */
+    public PassportUserPrincipal(User user, Collection<String> roleCodes,
+                                 Collection<String> permissionCodes, Instant authenticatedAt) {
         this.id = user.getId();
         this.username = user.getUsername();
         this.password = user.getPassword();
         this.enabled = user.isEnabled();
         this.locked = user.isLocked();
         this.needsSetup = user.isNeedsSetup();
+        this.accessVersion = user.getAccessVersion();
         // Role codes are supplied explicitly (never read from the lazy
         // user.getRoles() association) so this principal can be built outside a
         // JPA transaction — e.g. in the stateless JWT filter.
@@ -50,12 +58,16 @@ public class PassportUserPrincipal implements UserDetails {
         // endpoint returns server_error (SSO login breaks). issuedAt ≈ load/login time.
         this.authorities.add(FactorGrantedAuthority
                 .withAuthority(FactorGrantedAuthority.PASSWORD_AUTHORITY)
-                .issuedAt(Instant.now())
+                .issuedAt(authenticatedAt)
                 .build());
     }
 
     public Long getId() {
         return id;
+    }
+
+    public long getAccessVersion() {
+        return accessVersion;
     }
 
     @Override

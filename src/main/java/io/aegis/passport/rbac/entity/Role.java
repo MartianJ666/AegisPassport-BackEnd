@@ -41,6 +41,10 @@ public class Role {
     @Column(length = 255)
     private String description;
 
+    /** Null identifies a platform role. Membership in an organization role ends on transfer. */
+    @Column(name="organization_id", updatable=false)
+    private Long organizationId;
+
     /** Seeded roles that cannot be deleted or renamed. */
     @Column(nullable = false)
     @Builder.Default

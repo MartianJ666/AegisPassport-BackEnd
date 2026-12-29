@@ -4,8 +4,8 @@ import io.aegis.passport.common.exception.BusinessException;
 import io.aegis.passport.common.exception.ErrorCode;
 import io.aegis.passport.rbac.annotation.RequirePermission;
 import io.aegis.passport.rbac.annotation.RequireRole;
-import io.aegis.passport.security.PassportUserPrincipal;
-import io.aegis.passport.security.SecurityViolationService;
+import io.aegis.passport.contracts.Actor;
+import io.aegis.passport.contracts.ViolationRecorder;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Arrays;
 import java.util.Set;
@@ -35,11 +35,12 @@ import org.springframework.web.context.request.ServletRequestAttributes;
  */
 @Slf4j
 @Aspect
+@org.springframework.core.annotation.Order(20)
 @Component
 @RequiredArgsConstructor
 public class AuthorizationAspect {
 
-    private final SecurityViolationService violationService;
+    private final ViolationRecorder violationService;
 
     @Before("@within(io.aegis.passport.rbac.annotation.RequirePermission) "
             + "|| @annotation(io.aegis.passport.rbac.annotation.RequirePermission)")
@@ -88,7 +89,7 @@ public class AuthorizationAspect {
 
     private Set<String> currentAuthorities() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null || !(auth.getPrincipal() instanceof PassportUserPrincipal)) {
+        if (auth == null || !(auth.getPrincipal() instanceof Actor)) {
             throw BusinessException.of(ErrorCode.UNAUTHORIZED);
         }
         return auth.getAuthorities().stream()
@@ -99,13 +100,13 @@ public class AuthorizationAspect {
     /**
      * Fires when an authenticated user is denied an annotated endpoint. Pushes a
      * violation record (increments {@code violation_count}, writes a 越权访问
-     * audit row) asynchronously via {@link SecurityViolationService}; the denial
+     * audit row) asynchronously via {@link ViolationRecorder}; the denial
      * response itself is unaffected. Best-effort: any failure is swallowed.
      */
     private void recordViolation() {
         try {
             Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-            if (auth == null || !(auth.getPrincipal() instanceof PassportUserPrincipal pp)) {
+            if (auth == null || !(auth.getPrincipal() instanceof Actor pp)) {
                 return;
             }
             if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes sra)) {

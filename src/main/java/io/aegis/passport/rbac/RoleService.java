@@ -8,7 +8,6 @@ import io.aegis.passport.rbac.dto.RbacDtos.RoleUpdateRequest;
 import io.aegis.passport.rbac.dto.RbacDtos.RoleView;
 import io.aegis.passport.rbac.entity.Permission;
 import io.aegis.passport.rbac.entity.Role;
-import io.aegis.passport.user.UserRepository;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -28,8 +27,7 @@ public class RoleService {
 
     private final RoleRepository roleRepository;
     private final PermissionRepository permissionRepository;
-    private final UserRepository userRepository;
-    private final PermissionResolver permissionResolver;
+    private final MemberDirectory userRepository;
     private final io.aegis.passport.client.OAuthClientRepository clients;
 
     @Transactional(readOnly = true)
@@ -49,12 +47,25 @@ public class RoleService {
                 .toList();
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private io.aegis.passport.organization.OrganizationRepository organizations;
+
+    private void checkScope(Long org, Set<String> permissions) {
+        if (org == null) return;
+        if (!organizations.existsById(org))
+            throw BusinessException.of(ErrorCode.BAD_REQUEST, "请选择现有组织");
+        if (permissions != null && !permissions.isEmpty())
+            throw BusinessException.of(ErrorCode.BAD_REQUEST, "组织角色仅用于应用准入，不能携带平台管理权限");
+    }
+
     @Transactional
     public RoleView createRole(RoleCreateRequest req) {
         if (roleRepository.existsByCode(req.code())) {
             throw BusinessException.of(ErrorCode.ROLE_ALREADY_EXISTS);
         }
+        checkScope(req.organizationId(), req.permissions());
         Role role = Role.builder()
+                .organizationId(req.organizationId())
                 .code(req.code())
                 .name(req.name())
                 .description(req.description())
@@ -69,6 +80,7 @@ public class RoleService {
     public RoleView updateRole(Long id, RoleUpdateRequest req) {
         Role role = roleRepository.findById(id)
                 .orElseThrow(() -> BusinessException.of(ErrorCode.ROLE_NOT_FOUND));
+        checkScope(role.getOrganizationId(), req.permissions());
         role.setName(req.name());
         role.setDescription(req.description());
         if (req.permissions() != null) {
@@ -79,8 +91,6 @@ public class RoleService {
             role.setPermissions(permissions);
         }
         roleRepository.save(role);
-        // Any user with this role may now have different permissions.
-        permissionResolver.evictAll();
         return RoleView.from(role, userRepository.countByRoles_Code(role.getCode()));
     }
 
@@ -96,7 +106,6 @@ public class RoleService {
         if (clients.findAll().stream().anyMatch(c -> io.aegis.passport.client.ClientAccessPolicy.csv(c.getAllowedRoles()).contains(role.getCode())))
             throw BusinessException.of(ErrorCode.CONFLICT, "此角色仍被应用访问规则引用，请先调整应用规则");
         roleRepository.delete(role);
-        permissionResolver.evictAll();
     }
 
     private Set<Permission> resolvePermissions(Set<String> codes) {

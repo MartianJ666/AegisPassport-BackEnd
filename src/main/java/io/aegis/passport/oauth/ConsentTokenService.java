@@ -1,65 +1,46 @@
 package io.aegis.passport.oauth;
 
+import static io.aegis.passport.oauth.OAuthFlowTickets.Purpose.CONSENT;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import org.springframework.scheduling.annotation.Scheduled;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
-/**
- * Short-lived opaque tokens for the OAuth consent page. When SAS asks for
- * consent, the backend stashes the {@code client_id}/{@code scope}/{@code state}
- * under a random token and redirects the browser to the consent page with only
- * {@code ?token=…} — keeping client/scope/state out of the address bar. The
- * token is single-purpose, random (unguessable) and expires after
- * {@link #TTL_SECONDS}.
- */
 @Component
+@RequiredArgsConstructor
 public class ConsentTokenService {
+    private final OAuthFlowTickets tickets;
 
-    private static final long TTL_SECONDS = 300;
+    public record Entry(String clientId, List<String> scopes, String state, String username, Instant createdAt,
+                        Long browserId, String sessionId, Long subjectId) {
+        @Override public String toString() { return "Protected Consent request"; }
+    }
 
-    /** One stashed consent request. */
-    public record Entry(String clientId, List<String> scopes, String state, String username, Instant createdAt) {}
-
-    private final Map<String, Entry> store = new ConcurrentHashMap<>();
-    public void revoke(String token) { if (token != null) store.remove(token); }
-
-    /** Create a token for a consent request and return the opaque value. */
     public String create(String clientId, List<String> scopes, String state, String username) {
-        String token = UUID.randomUUID().toString().replace("-", "")
-                + UUID.randomUUID().toString().replace("-", "");
-        store.put(token, new Entry(clientId, scopes, state, username, Instant.now()));
-        return token;
+        return create(clientId,scopes,state,username,null,null,null);
     }
 
-    /** Resolve a token; {@code null} if unknown or expired (expired entries are pruned). */
+    public String create(String clientId, List<String> scopes, String state, String username,
+                         Long browserId, String sessionId, Long subjectId) {
+        return tickets.issue(CONSENT,new Entry(clientId,scopes,state,username,Instant.now(),browserId,sessionId,subjectId));
+    }
+
+    boolean takeBinding(jakarta.servlet.http.HttpServletRequest request, String state, String subject, String client) {
+        return tickets.takeBinding(request,state,subject,client);
+    }
+
     public Entry get(String token) {
-        if (token == null || token.isBlank()) {
-            return null;
-        }
-        Entry entry = store.get(token);
-        if (entry == null) {
-            return null;
-        }
-        if (entry.createdAt().isBefore(Instant.now().minusSeconds(TTL_SECONDS))) {
-            store.remove(token);
-            return null;
-        }
-        return entry;
+        return tickets.read(CONSENT,token,Entry.class,false);
     }
 
-    /**
-     * Periodically prune expired entries. Wired to a scheduler so abandoned
-     * consent flows cannot grow the map without bound — previously this method
-     * existed but was never invoked, and entries were only removed lazily on
-     * access.
-     */
-    @Scheduled(fixedRate = 60_000)
-    public void prune() {
-        Instant cutoff = Instant.now().minusSeconds(TTL_SECONDS);
-        store.entrySet().removeIf(e -> e.getValue().createdAt().isBefore(cutoff));
+    /** Only a matching submission can consume the ticket. The database chooses a single winner. */
+    public Entry consume(String token, String clientId, String state) {
+        if (clientId == null || state == null) return null;
+        return tickets.consumeIf(CONSENT,token,Entry.class,
+                entry -> clientId.equals(entry.clientId()) && state.equals(entry.state()));
+    }
+
+    public Entry consume(String token) {
+        return tickets.read(CONSENT,token,Entry.class,true);
     }
 }

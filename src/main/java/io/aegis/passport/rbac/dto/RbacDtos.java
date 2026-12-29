@@ -23,12 +23,12 @@ public final class RbacDtos {
     }
 
     public record RoleView(Long id, String code, String name, String description, boolean builtin,
-                           List<String> permissions, long userCount, Instant createdAt) {
+                           List<String> permissions, long userCount, Instant createdAt, Long organizationId) {
         public static RoleView from(Role r, long userCount) {
             List<String> perms = r.getPermissions().stream()
                     .map(Permission::getCode).filter(code -> !PermissionCatalog.isRetired(code)).sorted().toList();
             return new RoleView(r.getId(), r.getCode(), r.getName(), r.getDescription(),
-                    r.isBuiltin(), perms, userCount, r.getCreatedAt());
+                    r.isBuiltin(), perms, userCount, r.getCreatedAt(), r.getOrganizationId());
         }
     }
 
@@ -37,7 +37,7 @@ public final class RbacDtos {
                     message = "编码需为小写字母开头的字母数字下划线") String code,
             @NotBlank @Size(max = 100) String name,
             @Size(max = 255) String description,
-            Set<String> permissions) {
+            Set<String> permissions, Long organizationId) {
     }
 
     public record RoleUpdateRequest(

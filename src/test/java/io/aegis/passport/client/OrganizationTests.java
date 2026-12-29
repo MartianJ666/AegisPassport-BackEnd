@@ -111,7 +111,7 @@ class OrganizationTests {
   var jwt=token(member);
   for(boolean allowed:List.of(false,true)) {
    if(allowed){client.setAllowedUsers(member.getId().toString());clients.saveAndFlush(client);}
-   var response=mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/oauth2/authorize").cookie(new jakarta.servlet.http.Cookie("__Host-passport-token",jwt)).header("Accept","text/html").queryParam("client_id",client.getClientId()).queryParam("redirect_uri",client.getRedirectUris()).queryParam("response_type","code").queryParam("scope","openid").queryParam("state","organization-test").queryParam("aegis_account_confirmed","1")).andReturn().getResponse();
+   var response=AuthorizationFlow.authorize(mvc,jwt,client.getClientId(),client.getRedirectUris(),"openid","organization-test").getResponse();
    var redirect=response.getRedirectedUrl();assertNotNull(redirect);assertTrue(redirect.contains(allowed?"code=":"denied=1"),redirect);
   }
  }

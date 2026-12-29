@@ -1,4 +1,4 @@
-package io.aegis.passport.external;
+package io.aegis.passport.security;
 
 import io.aegis.passport.security.PassportUserPrincipal;
 import jakarta.servlet.FilterChain;

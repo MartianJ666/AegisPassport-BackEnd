@@ -3,10 +3,7 @@ package io.aegis.passport.rbac;
 import io.aegis.passport.common.api.ApiResult;
 import io.aegis.passport.rbac.annotation.RequirePermission;
 import io.aegis.passport.rbac.dto.RbacDtos.*;
-import io.aegis.passport.security.SecurityUtils;
-import io.aegis.passport.user.UserRepository;
-import io.aegis.passport.user.dto.UserDtos.UserView;
-import io.aegis.passport.user.entity.User;
+import io.aegis.passport.common.CurrentActor;
 import jakarta.validation.Valid;
 import java.time.Instant;
 import java.util.List;
@@ -23,7 +20,7 @@ public class RoleController {
     private final RoleService roleService;
     private final UserPermissionService userPermissionService;
     private final PermissionResolver permissionResolver;
-    private final UserRepository userRepository;
+    private final MemberDirectory userRepository;
 
     // ── Permission catalog (read-only) ─────────────────────────────────────
 
@@ -42,12 +39,14 @@ public class RoleController {
     }
 
     @RequirePermission(PermissionCatalog.ROLE_WRITE)
+    @io.aegis.passport.contracts.RecentAuth
     @PostMapping("/roles")
     public ResponseEntity<ApiResult<RoleView>> createRole(@Valid @RequestBody RoleCreateRequest req) {
         return ResponseEntity.ok(ApiResult.ok(roleService.createRole(req)));
     }
 
     @RequirePermission(PermissionCatalog.ROLE_WRITE)
+    @io.aegis.passport.contracts.RecentAuth
     @PutMapping("/roles/{id}")
     public ResponseEntity<ApiResult<RoleView>> updateRole(
             @PathVariable Long id, @Valid @RequestBody RoleUpdateRequest req) {
@@ -55,6 +54,7 @@ public class RoleController {
     }
 
     @RequirePermission(PermissionCatalog.ROLE_DELETE)
+    @io.aegis.passport.contracts.RecentAuth
     @DeleteMapping("/roles/{id}")
     public ResponseEntity<ApiResult<Void>> deleteRole(@PathVariable Long id) {
         roleService.deleteRole(id);
@@ -65,16 +65,15 @@ public class RoleController {
 
     @RequirePermission(PermissionCatalog.ROLE_READ)
     @GetMapping("/roles/{role}/users")
-    public ResponseEntity<ApiResult<List<UserView>>> getRoleUsers(@PathVariable String role) {
-        List<UserView> users = userRepository.findByRoles_Code(role).stream()
-                .map(UserView::from)
-                .toList();
+    public ResponseEntity<ApiResult<List<MemberProfile>>> getRoleUsers(@PathVariable String role) {
+        List<MemberProfile> users = userRepository.inRole(role);
         return ResponseEntity.ok(ApiResult.ok(users));
     }
 
     // ── Direct permission grants ───────────────────────────────────────────
 
     @RequirePermission(PermissionCatalog.USER_WRITE)
+    @io.aegis.passport.contracts.RecentAuth
     @PostMapping("/users/{userId}/permissions")
     public ResponseEntity<ApiResult<Void>> grantPermission(
             @PathVariable Long userId, @RequestBody GrantPermissionRequest req) {
@@ -83,6 +82,7 @@ public class RoleController {
     }
 
     @RequirePermission(PermissionCatalog.USER_WRITE)
+    @io.aegis.passport.contracts.RecentAuth
     @DeleteMapping("/users/{userId}/permissions/{code}")
     public ResponseEntity<ApiResult<Void>> revokePermission(
             @PathVariable Long userId, @PathVariable String code) {

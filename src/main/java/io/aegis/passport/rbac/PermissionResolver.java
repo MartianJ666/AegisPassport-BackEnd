@@ -1,62 +1,76 @@
 package io.aegis.passport.rbac;
 
-import io.aegis.passport.rbac.entity.Role;
-import io.aegis.passport.user.UserRepository;
-import io.aegis.passport.user.entity.User;
+import io.aegis.passport.config.RoleCodeCache;
 import java.time.Instant;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
-import org.springframework.cache.annotation.CacheEvict;
-import org.springframework.cache.annotation.Cacheable;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/**
- * Single source of truth for "what can this user actually do". Resolves the
- * union of permissions granted via {@link Role}s and via direct
- * {@code user_permissions} grants, and the set of role codes. Results are
- * cached per user (Redis) and evicted whenever the user's roles or grants
- * change — see {@link #evict(Long)}.
- *
- * <p>This replaces the original static {@code ROLE_PERMISSIONS} map: role→
- * permission mappings now live in the database and are fully runtime-editable.
- */
+/** Read membership and active grants afresh. Only the immutable ID-to-code dictionary is shared. */
 @Service
 @RequiredArgsConstructor
+@Transactional(readOnly = true)
 public class PermissionResolver {
-
-    private final UserRepository userRepository;
+    private final MemberDirectory userRepository;
     private final UserPermissionRepository userPermissionRepository;
+    private final PermissionRepository permissions;
+    private final RoleCodeCache cache;
 
-    /** All permission codes this user effectively holds (roles ∪ direct grants). */
-    // Direct grants can expire between requests. A cached union outlives their
-    // deadlines (indefinitely with memory cache, 30 minutes with Redis).
-    @Transactional(readOnly = true)
-    public Set<String> effectivePermissions(Long userId) {
-        User user = userRepository.findById(userId).orElse(null);
-        if (user == null) {
-            return Set.of();
+    public record Access(Set<String> roles, Set<String> permissions) {
+        public Access {
+            roles = Set.copyOf(roles);
+            permissions = Set.copyOf(permissions);
         }
-        Set<String> codes = new HashSet<>();
-        for (Role role : user.getRoles()) {
-            role.getPermissions().forEach(p -> codes.add(p.getCode()));
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    @Order(100)
+    public void warmDictionary() {
+        if (cache.enabled()) cache.warm(dictionary());
+    }
+
+    private Map<Long, String> dictionary() {
+        return permissions.dictionary().stream().collect(Collectors.toUnmodifiableMap(
+                PermissionRepository.Code::id, PermissionRepository.Code::code));
+    }
+
+    public Access resolve(Long userId) {
+        var rows = userRepository.currentGrants(userId);
+        if (rows.isEmpty()) return new Access(Set.of(), Set.of());
+        var roles = new HashSet<String>();
+        var ids = new HashSet<Long>();
+        for (RoleGrant row : rows) {
+            if (row.role() != null) roles.add(row.role());
+            if (row.permissionId() != null) ids.add(row.permissionId());
+        }
+        var codes = new HashSet<String>();
+        if (!ids.isEmpty()) {
+            var dictionary = cache.get(ids, this::dictionary);
+            for (Long id : ids) {
+                String code = dictionary.get(id);
+                if (code == null) throw new IllegalStateException("Missing permission definition");
+                codes.add(code);
+            }
         }
         codes.addAll(userPermissionRepository.findValidPermissionCodes(userId, Instant.now()));
         codes.removeIf(PermissionCatalog::isRetired);
-        return codes;
+        return new Access(roles, codes);
     }
 
-    /** The user's role codes, e.g. {@code {"admin","member"}}. */
-    // Role changes must also take effect without a cache/transaction race.
-    @Transactional(readOnly = true)
+    public Set<String> effectivePermissions(Long userId) {
+        return resolve(userId).permissions();
+    }
+
     public Set<String> roleCodes(Long userId) {
-        User user = userRepository.findById(userId).orElse(null);
-        if (user == null) {
-            return Set.of();
-        }
-        return user.getRoles().stream().map(Role::getCode).collect(Collectors.toSet());
+        return userRepository.currentGrants(userId).stream().map(RoleGrant::role)
+                .filter(java.util.Objects::nonNull).collect(Collectors.toUnmodifiableSet());
     }
 
     public boolean hasPermission(Long userId, String code) {
@@ -91,15 +105,5 @@ public class PermissionResolver {
             }
         }
         return false;
-    }
-
-    /** Invalidate a single user's cached permissions and roles. */
-    public void evict(Long userId) {
-        // annotation-driven eviction
-    }
-
-    /** Invalidate every user's cache (used when a role's permissions change). */
-    public void evictAll() {
-        // annotation-driven eviction
     }
 }

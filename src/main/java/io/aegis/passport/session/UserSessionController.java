@@ -78,11 +78,13 @@ class SessionAdminController {
     @RequirePermission(PermissionCatalog.SYSTEM_CONFIG_VIEW)
     public ResponseEntity<ApiResult<Map<String,Boolean>>> policy(){return ResponseEntity.ok(ApiResult.ok(Map.of("allowMultipleDevices",config.allowMultipleDevices())));}
 
+    @io.aegis.passport.contracts.RecentAuth
     @PutMapping("/session-policy")
     @RequirePermission(PermissionCatalog.SYSTEM_CONFIG_EDIT)
     @Audit(module="security", action="DEVICE_POLICY_CHANGED", description="修改多设备登录策略")
     public ResponseEntity<ApiResult<Void>> policy(@RequestBody Map<String,Object> body){Object value=body.get("allowMultipleDevices");if(!(value instanceof Boolean b))throw BusinessException.of(ErrorCode.BAD_REQUEST,"allowMultipleDevices 必须是布尔值");config.setAllowMultipleDevices(b);return ResponseEntity.ok(ApiResult.ok());}
 
+    @io.aegis.passport.contracts.RecentAuth
     @PostMapping("/global-logout")
     @RequirePermission(PermissionCatalog.SYSTEM_CONFIG_EDIT)
     @Audit(module="security", action="ADMIN_GLOBAL_LOGOUT", description="管理员注销全平台登录状态")

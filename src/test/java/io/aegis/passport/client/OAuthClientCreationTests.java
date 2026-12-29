@@ -64,6 +64,32 @@ class OAuthClientCreationTests {
     .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.error").value("invalid_client"));
  }
 
+ @Test void applicationOwnerFollowsAccountIdAcrossUsernameChanges() throws Exception {
+  var owner = users.save(User.builder().username("stable-owner").password("test-only").build());
+  var descriptor = new OAuthClientService.ClientRequest("Stable owner", "", "https://example.invalid/callback",
+    "authorization_code", "openid", 300, 600, 60, true, true, null, null, null);
+  var created = service.create(descriptor, null, owner.getUsername(), false);
+  var stored = clients.findByClientId(created.getClientId()).orElseThrow();
+  assertEquals(owner.getId(), stored.getOwnerId());
+  var json = new tools.jackson.databind.ObjectMapper().valueToTree(stored);
+  assertFalse(json.has("owner") || json.has("ownerId") || json.has("clientSecret"));
+  var response = new tools.jackson.databind.ObjectMapper().valueToTree(
+      new ClientController.CreatedClient(created, created.getClientSecret()));
+  assertEquals(created.getClientId(), response.path("clientId").asString());
+  assertEquals(created.getClientSecret(), response.path("clientSecret").asString());
+  assertFalse(response.has("ownerId"));
+  owner.setUsername("renamed-owner");
+  users.saveAndFlush(owner);
+  users.saveAndFlush(User.builder().username("stable-owner").password("test-only").build());
+  assertTrue(service.getClientsForUser("stable-owner", false).isEmpty());
+  assertEquals(created.getClientId(), service.getClientsForUser("renamed-owner", false).getFirst().getClientId());
+  var refused = assertThrows(io.aegis.passport.common.exception.BusinessException.class,
+    () -> service.delete(created.getClientId(), "stable-owner", false));
+  assertEquals(io.aegis.passport.common.exception.ErrorCode.FORBIDDEN, refused.getErrorCode());
+  service.delete(created.getClientId(), "renamed-owner", false);
+  assertFalse(clients.existsByClientId(created.getClientId()));
+ }
+
  @Test void updatePersistsAllEditableOAuthFields() throws Exception {
   var seed=clients.save(OAuthClient.builder().clientId("audit-update-fields").clientName("Audit test")
    .clientSecret(encoder.encode("test-only")).redirectUris("https://example.invalid/callback").build());
@@ -152,6 +178,7 @@ class OAuthClientCreationTests {
  }
 
  @Autowired io.aegis.passport.apikey.ApiKeyService auditKeys;
+ @Autowired io.aegis.passport.apikey.ApiKeyRepository testKeys;
  @Test void apiKeyLifecycleAndOwnerIsolationWork() {
   users.save(User.builder().username("audit-key-owner").password(encoder.encode("test-only")).build());
   users.save(User.builder().username("audit-key-other").password(encoder.encode("test-only")).build());
@@ -162,7 +189,10 @@ class OAuthClientCreationTests {
   assertEquals(false,auditKeys.verify(key,"incorrect-secret").get("valid"));
   assertThrows(RuntimeException.class,()->auditKeys.deleteMine(id,"audit-key-other"));
   auditKeys.toggleMine(id,"audit-key-owner");assertEquals(false,auditKeys.verify(key,secret).get("valid"));
-  var expired=auditKeys.create("audit-key-owner","Expired test key","verify",java.time.Instant.now().minusSeconds(10));
+  assertThrows(io.aegis.passport.common.exception.BusinessException.class, ()->auditKeys.create("audit-key-owner","Expired test key","verify",java.time.Instant.now().minusSeconds(10)));
+  var expired=auditKeys.create("audit-key-owner","Expired test key","verify",java.time.Instant.now().plusSeconds(10));
+  var oldKey=testKeys.findById((Long)expired.get("id")).orElseThrow();
+  oldKey.setExpiresAt(java.time.Instant.now().minusSeconds(10));testKeys.saveAndFlush(oldKey);
   assertEquals(false,auditKeys.verify((String)expired.get("apiKey"),(String)expired.get("apiSecret")).get("valid"));
  }
  @Test void anonymousAndUnprivilegedAccountsCannotReadAdminUsers() throws Exception {
@@ -202,11 +232,15 @@ class OAuthClientCreationTests {
   mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/admin/api-keys").header("Authorization","Bearer "+jwt)).andExpect(status().isForbidden());
   mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/admin/api-keys/"+id+"/toggle").header("Authorization","Bearer "+jwt)).andExpect(status().isForbidden());
   mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/api-keys/my/"+id+"/toggle").header("Authorization","Bearer "+jwt)).andExpect(status().isNotFound());
-  assertEquals(true,auditKeys.verify((String)created.get("apiKey"),(String)created.get("apiSecret")).get("valid"));
+  var other=uploadUser("other-key-holder");
+  mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/api-keys/my/"+id+"/toggle").header("Authorization","Bearer "+trackedToken(other))).andExpect(status().isNotFound());
+  assertEquals(true,auditKeys.verify((String)created.get("apiKey"),(String)created.get("apiSecret"),"passport","profile").get("valid"));
  }
 
+ @Autowired io.aegis.passport.security.SessionProofs proofs;
  private String trackedToken(User user) {
   var session=auditSessions.create(user,new org.springframework.mock.web.MockHttpServletRequest(),"TEST");
+  proofs.mark(user.getId(),session.getId(),"PASSWORD");
   return auditTokens.generate(user.getId(),user.getUsername(),session.getId());
  }
  @Autowired io.aegis.passport.rbac.RoleRepository testRoles;
@@ -287,20 +321,12 @@ class OAuthClientCreationTests {
    .redirectUris("https://example.invalid/revocation-callback").requirePkce(false).requireConsent(false).build());
   var token=trackedToken(u);
   var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup(web).apply(springSecurity()).build();
-  var active=mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/oauth2/authorize")
-   .cookie(new jakarta.servlet.http.Cookie("__Host-passport-token",token)).header("Accept","text/html")
-   .queryParam("client_id",c.getClientId()).queryParam("redirect_uri",c.getRedirectUris())
-   .queryParam("response_type","code").queryParam("scope","openid").queryParam("state","revocation-test")
-   .queryParam("aegis_account_confirmed","1")).andReturn();
+  var active=AuthorizationFlow.authorize(mvc,token,c.getClientId(),c.getRedirectUris(),"openid","revocation-test");
   String redirect=active.getResponse().getRedirectedUrl();
   assertNotNull(redirect);assertTrue(redirect.startsWith(c.getRedirectUris())&&redirect.contains("code="),"active device must first obtain an authorization code");
   auditSessions.revokeOwned(u.getId(),java.util.List.of(auditTokens.extractSessionId(token)),"test","TEST");
   for(String invalidToken:java.util.List.of(token,auditTokens.generate(u.getId(),u.getUsername()))) {
-   var rejected=mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/oauth2/authorize")
-    .cookie(new jakarta.servlet.http.Cookie("__Host-passport-token",invalidToken)).header("Accept","text/html")
-    .queryParam("client_id",c.getClientId()).queryParam("redirect_uri",c.getRedirectUris())
-    .queryParam("response_type","code").queryParam("scope","openid").queryParam("state","revocation-test")
-    .queryParam("aegis_account_confirmed","1")).andReturn();
+   var rejected=AuthorizationFlow.authorize(mvc,invalidToken,c.getClientId(),c.getRedirectUris(),"openid","revocation-test");
    assertNotNull(rejected.getResponse().getRedirectedUrl());
    assertTrue(rejected.getResponse().getRedirectedUrl().contains("/auth/login"),"revoked or untracked JWT must require fresh login before OAuth code issuance");
   }
@@ -418,11 +444,7 @@ class OAuthClientCreationTests {
   var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup(web).apply(springSecurity()).build();
   String code=null;
   for(var user:java.util.List.of(basic,member)) {
-   var response=mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/oauth2/authorize")
-    .cookie(new jakarta.servlet.http.Cookie("__Host-passport-token",trackedToken(user))).header("Accept","text/html")
-    .queryParam("client_id",client.getClientId()).queryParam("redirect_uri",client.getRedirectUris())
-    .queryParam("response_type","code").queryParam("scope","openid").queryParam("state","groups-test")
-    .queryParam("aegis_account_confirmed","1")).andReturn().getResponse();
+   var response=AuthorizationFlow.authorize(mvc,trackedToken(user),client.getClientId(),client.getRedirectUris(),"openid","groups-test").getResponse();
    var redirect=response.getRedirectedUrl();assertNotNull(redirect);
    if(user==basic) {assertTrue(redirect.contains("denied=1"));}
    else {assertTrue(redirect.startsWith(client.getRedirectUris())&&redirect.contains("code="));

@@ -7,8 +7,8 @@ import io.aegis.passport.common.exception.BusinessException;
 import io.aegis.passport.common.exception.ErrorCode;
 import io.aegis.passport.config.PassportProperties;
 import io.aegis.passport.external.entity.ExternalIdentity;
-import io.aegis.passport.security.RsaTransportService;
-import io.aegis.passport.security.SecurityUtils;
+import io.aegis.passport.contracts.PasswordTransport;
+import io.aegis.passport.common.CurrentActor;
 import io.aegis.passport.user.UserRepository;
 import io.aegis.passport.user.entity.User;
 import jakarta.servlet.http.Cookie;
@@ -38,7 +38,7 @@ public class ExternalIdentityController {
     private final PassportProperties props;
     private final AuditLogService auditLogService;
     private final UserRepository users;
-    private final RsaTransportService rsa;
+    private final PasswordTransport rsa;
     private final PasswordEncoder passwordEncoder;
 
     @GetMapping("/providers")
@@ -50,7 +50,7 @@ public class ExternalIdentityController {
 
     @GetMapping
     public ResponseEntity<ApiResult<List<IdentityView>>> list() {
-        Long userId = SecurityUtils.currentUserId();
+        Long userId = CurrentActor.currentUserId();
         return noStore(ApiResult.ok(accountService.listForUser(userId).stream().map(IdentityView::from).toList()));
     }
 
@@ -62,10 +62,11 @@ public class ExternalIdentityController {
         response.sendRedirect(result.url());
     }
 
+    @io.aegis.passport.contracts.RecentAuth
     @PostMapping("/{provider}/bind")
     public ResponseEntity<ApiResult<Map<String, String>>> bind(@PathVariable String provider,
             @RequestBody BindRequest req, HttpServletResponse response) {
-        Long userId = SecurityUtils.currentUserId();
+        Long userId = CurrentActor.currentUserId();
         User user = users.findById(userId).orElseThrow(() -> BusinessException.of(ErrorCode.UNAUTHORIZED));
         String plain = rsa.decrypt(req.getPasswordEncrypted());
         if (!passwordEncoder.matches(plain, user.getPassword())) {
@@ -119,10 +120,11 @@ public class ExternalIdentityController {
         }
     }
 
+    @io.aegis.passport.contracts.RecentAuth
     @PostMapping("/{id}/disconnect")
     @Audit(module = "external-auth", action = "DISCONNECT", description = "解绑第三方登录账号")
     public ResponseEntity<ApiResult<Void>> disconnect(@PathVariable Long id) {
-        accountService.unbind(SecurityUtils.currentUserId(), id);
+        accountService.unbind(CurrentActor.currentUserId(), id);
         return ResponseEntity.ok(ApiResult.ok());
     }
 

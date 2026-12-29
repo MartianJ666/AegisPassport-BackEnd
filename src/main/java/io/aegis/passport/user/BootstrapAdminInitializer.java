@@ -1,4 +1,4 @@
-package io.aegis.passport.security;
+package io.aegis.passport.user;
 
 import io.aegis.passport.config.PassportProperties;
 import io.aegis.passport.rbac.PermissionResolver;
@@ -27,6 +27,8 @@ import org.springframework.util.StringUtils;
  */
 @Slf4j
 @Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "passport.rollout.standby", havingValue = "false", matchIfMissing = true)
 @Order(20)          // runs after RbacInitializer (order 10)
 @RequiredArgsConstructor
 public class BootstrapAdminInitializer {

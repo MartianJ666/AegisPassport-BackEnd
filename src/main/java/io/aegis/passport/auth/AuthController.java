@@ -49,6 +49,7 @@ public class AuthController {
     private final AuditLogService auditLogService;
     private final UserRepository userRepository;
     private final SessionService sessionService;
+    @org.springframework.beans.factory.annotation.Autowired private io.aegis.passport.security.SessionProofs proofs;
 
     /** Self-service sign-up switch. Admin-initiated creation is never gated. */
     @Value("${passport.registration.self-service-enabled:true}")
@@ -75,6 +76,8 @@ public class AuthController {
             }
         }
         req.setPassword(rsa.decrypt(req.getPassword()));
+        if(isAdmin)proofs.require(((org.springframework.web.context.request.ServletRequestAttributes)
+            org.springframework.web.context.request.RequestContextHolder.currentRequestAttributes()).getRequest());
         userService.registerUser(req, isAdmin);
         auditLogService.recordAsync("auth", "REGISTER", "注册新账户", req.getUsername(), null,
                 null, "/api/auth/register", "POST", true, null, 0L,
@@ -157,9 +160,8 @@ public class AuthController {
         tokenCookie.setHttpOnly(true);
         tokenCookie.setMaxAge(7 * 24 * 3600);
         tokenCookie.setSecure(true);
-        // The consent page lives on sso.* and submits back to this origin
-        // cross-site. Without SameSite=None the browser strips the JWT cookie on
-        // that POST (Lax default), making the consent flow work only sometimes.
+        // The consent challenge carries its own server-side session binding.
+        httpRes.setHeader("Cache-Control","no-store");
         tokenCookie.setAttribute("SameSite", "Lax");
         httpRes.addCookie(tokenCookie);
 

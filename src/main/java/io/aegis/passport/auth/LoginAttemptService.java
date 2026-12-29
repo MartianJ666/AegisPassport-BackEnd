@@ -5,7 +5,7 @@ import java.util.*;
 import org.springframework.stereotype.Service;
 /** Bounded, single-instance account lockout independent of external cache availability. */
 @Service
-public class LoginAttemptService {
+public class LoginAttemptService implements io.aegis.passport.contracts.AttemptTracker {
  private final PassportProperties props; private final Clock clock;
  private final Map<String,Attempt> attempts=new HashMap<>();
  private record Attempt(int failures,long windowEnd,long lockEnd) {}

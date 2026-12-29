@@ -21,7 +21,8 @@ import org.springframework.web.multipart.MultipartFile;
  */
 @Service
 @RequiredArgsConstructor
-public class FileStorageService {
+public class FileStorageService implements io.aegis.passport.client.ClientIconStorage,
+        io.aegis.passport.systemconfig.BackgroundStorage {
 
     private static final List<String> ALLOWED_IMAGE_TYPES = Arrays.asList(
             "image/jpeg", "image/png", "image/gif", "image/webp");

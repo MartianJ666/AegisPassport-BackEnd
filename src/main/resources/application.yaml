@@ -2,6 +2,8 @@
 spring:
   application:
     name: AegisPassport
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
   profiles:
     default: local
   servlet:
@@ -31,6 +33,7 @@ spring:
           min-idle: 0
 
 server:
+  shutdown: graceful
   port: ${SERVER_PORT:8421}
   forward-headers-strategy: framework
   servlet:
@@ -55,6 +58,9 @@ logging:
     org.hibernate.SQL: WARN
 
 passport:
+  role-cache:
+    enabled: ${PASSPORT_ROLE_CACHE_ENABLED:false}
+    signing-key: ${PASSPORT_ROLE_CACHE_SIGNING_KEY:}
   # Public issuer URL of this authorization server.
   issuer: ${OAUTH2_ISSUER:http://localhost:8421}
   # SPA origin allowed for CORS and OAuth redirects to login/consent.

@@ -1,9 +1,5 @@
 package io.aegis.passport.config;
 
-import com.fasterxml.jackson.annotation.JsonAutoDetect;
-import com.fasterxml.jackson.annotation.PropertyAccessor;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.jsontype.impl.LaissezFaireSubTypeValidator;
 import java.time.Duration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.cache.CacheManager;
@@ -13,20 +9,18 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.cache.RedisCacheConfiguration;
 import org.springframework.data.redis.cache.RedisCacheManager;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
-import org.springframework.data.redis.serializer.GenericJackson2JsonRedisSerializer;
+import org.springframework.data.redis.serializer.JacksonJsonRedisSerializer;
 import org.springframework.data.redis.serializer.RedisSerializationContext;
 
 /**
- * Caching for permission resolution and hot lookups. Uses Redis in docker and a
+ * General purpose caches. Uses Redis in docker and a
  * simple in-memory {@link ConcurrentMapCacheManager} locally so the app runs
  * without external services during development.
  */
 @Configuration
 public class CacheConfig {
 
-    /** Effective-permission and role caches, keyed by user id. */
-    public static final String RBAC_PERMISSIONS = "rbac:permissions";
-    public static final String RBAC_ROLES = "rbac:roles";
+    // The role dictionary has its own bounded format. Never cache per-user grants here.
     public static final String USER_BY_NAME = "userByName";
     public static final String CLIENT_BY_ID = "clientById";
 
@@ -41,15 +35,12 @@ public class CacheConfig {
     @Bean
     @ConditionalOnProperty(name = "passport.cache.provider", havingValue = "redis")
     public CacheManager redisCacheManager(RedisConnectionFactory connectionFactory) {
-        ObjectMapper mapper = new ObjectMapper();
-        mapper.setVisibility(PropertyAccessor.ALL, JsonAutoDetect.Visibility.ANY);
-        mapper.activateDefaultTyping(LaissezFaireSubTypeValidator.instance,
-                ObjectMapper.DefaultTyping.NON_FINAL);
-        GenericJackson2JsonRedisSerializer serializer = new GenericJackson2JsonRedisSerializer(mapper);
+        // Keep the cache JSON-only. Only primitive values, lists and maps cross this boundary.
+        var serializer = new JacksonJsonRedisSerializer<>(Object.class);
 
         RedisCacheConfiguration config = RedisCacheConfiguration.defaultCacheConfig()
-                // the original Passport instance's cache on a shared Redis server.
-                .computePrefixWith(name -> "aegis-passport::" + name + "::")
+                // Isolate the JSON format from entries written by older serializers.
+                .computePrefixWith(name -> "aegis-passport::json-v2::" + name + "::")
                 .entryTtl(Duration.ofMinutes(30))
                 .disableCachingNullValues()
                 .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(serializer));

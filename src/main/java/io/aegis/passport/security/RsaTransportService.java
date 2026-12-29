@@ -25,7 +25,7 @@ import org.springframework.stereotype.Service;
  */
 @Slf4j
 @Service
-public class RsaTransportService {
+public class RsaTransportService implements io.aegis.passport.contracts.PasswordTransport {
 
     private static final int KEY_SIZE = 2048;
     @Getter private KeyPair keyPair;

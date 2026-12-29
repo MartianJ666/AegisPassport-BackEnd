@@ -1,14 +1,13 @@
 package io.aegis.passport.user;
 
 import io.aegis.passport.audit.Audit;
-import io.aegis.passport.auth.dto.AuthDtos.ChangePasswordRequest;
+import io.aegis.passport.user.dto.UserDtos.ChangePasswordRequest;
 import io.aegis.passport.common.api.ApiResult;
 import io.aegis.passport.common.api.PageResult;
 import io.aegis.passport.rbac.PermissionCatalog;
 import io.aegis.passport.rbac.annotation.RequirePermission;
-import io.aegis.passport.security.RsaTransportService;
-import io.aegis.passport.security.SecurityUtils;
-import io.aegis.passport.security.SecurityViolationService;
+import io.aegis.passport.contracts.PasswordTransport;
+import io.aegis.passport.common.CurrentActor;
 import io.aegis.passport.user.dto.UserDtos.*;
 import io.aegis.passport.external.ExternalLoginService;
 import io.aegis.passport.user.entity.User;
@@ -31,41 +30,43 @@ import org.springframework.web.bind.annotation.*;
 public class UserController {
 
     private final UserService userService;
-    private final io.aegis.passport.session.SessionService sessionService;
     private final PasswordEncoder passwordEncoder;
-    private final RsaTransportService rsa;
+    private final PasswordTransport rsa;
     private final SecurityViolationService violationService;
     private final ExternalLoginService externalLoginService;
 
     @GetMapping("/profile")
     @Audit(module = "user", action = "VIEW_PROFILE", description = "查看个人资料")
     public ResponseEntity<ApiResult<UserView>> profile() {
-        return ResponseEntity.ok(ApiResult.ok(userService.getByUsername(SecurityUtils.currentUsername())));
+        return ResponseEntity.ok(ApiResult.ok(userService.getByUsername(CurrentActor.currentUsername())));
     }
 
+    @io.aegis.passport.contracts.RecentAuth
     @PutMapping("/profile")
     @Audit(module = "user", action = "UPDATE_PROFILE", description = "修改个人资料")
     public ResponseEntity<ApiResult<UserView>> updateProfile(@Valid @RequestBody UpdateProfileRequest req) {
-        return ResponseEntity.ok(ApiResult.ok(userService.updateProfile(SecurityUtils.currentUsername(), req)));
+        return ResponseEntity.ok(ApiResult.ok(userService.updateProfile(CurrentActor.currentUsername(), req)));
     }
 
 
+    @io.aegis.passport.contracts.RecentAuth
     @PutMapping("/username")
     @Audit(module = "user", action = "CHANGE_USERNAME", description = "修改用户名")
     public ResponseEntity<ApiResult<Map<String, String>>> changeUsername(
             @RequestBody ChangeUsernameRequest req, HttpServletRequest request, HttpServletResponse response) {
-        User user = userService.changeUsername(SecurityUtils.currentUsername(), req.getUsername());
+        User user = userService.changeUsername(CurrentActor.currentUsername(), req.getUsername());
         String token = externalLoginService.reissue(user, request, response);
         return ResponseEntity.ok(ApiResult.ok(Map.of("token", token)));
     }
 
+    @io.aegis.passport.contracts.RecentAuth
     @PostMapping("/change-password")
     @Audit(module = "user", action = "CHANGE_PASSWORD", description = "修改登录密码")
     public ResponseEntity<ApiResult<Void>> changePassword(@Valid @RequestBody ChangePasswordRequest req, jakarta.servlet.http.HttpServletRequest request) {
         req.setOldPassword(rsa.decrypt(req.getOldPassword()));
         req.setNewPassword(rsa.decrypt(req.getNewPassword()));
-        userService.changePassword(SecurityUtils.currentUsername(), req);
-        sessionService.revokeOtherSessions(SecurityUtils.currentUserId(), io.aegis.passport.session.SessionService.sessionId(request), SecurityUtils.currentUsername());
+        userService.changePassword(CurrentActor.currentUsername(), req,
+                (String) request.getAttribute(io.aegis.passport.contracts.AccountSessions.SESSION_ATTRIBUTE));
         return ResponseEntity.ok(ApiResult.ok());
     }
 
@@ -99,6 +100,7 @@ public class UserController {
                         .map(UserView::from))));
     }
 
+    @io.aegis.passport.contracts.RecentAuth
     @PutMapping("/admin/users/{id}")
     @RequirePermission(PermissionCatalog.USER_WRITE)
     @Audit(module = "user", action = "UPDATE_USER", description = "编辑用户", targetExpression = "#id")
@@ -106,14 +108,16 @@ public class UserController {
         return ResponseEntity.ok(ApiResult.ok(userService.adminUpdateUser(id, req, passwordEncoder)));
     }
 
+    @io.aegis.passport.contracts.RecentAuth
     @DeleteMapping("/admin/users/{id}")
     @RequirePermission(PermissionCatalog.USER_DELETE)
     @Audit(module = "user", action = "DELETE_USER", description = "删除用户", targetExpression = "#id")
     public ResponseEntity<ApiResult<Void>> deleteUser(@PathVariable Long id) {
-        userService.batchDelete(java.util.List.of(id), SecurityUtils.currentUsername());
+        userService.batchDelete(java.util.List.of(id), CurrentActor.currentUsername());
         return ResponseEntity.ok(ApiResult.ok());
     }
 
+    @io.aegis.passport.contracts.RecentAuth
     @PostMapping("/admin/users/batch/enable")
     @RequirePermission(PermissionCatalog.USER_WRITE)
     @Audit(module = "user", action = "BATCH_ENABLE", description = "批量启用/禁用用户")
@@ -121,6 +125,7 @@ public class UserController {
         return ResponseEntity.ok(ApiResult.ok(userService.batchSetEnabled(req.getUserIds(), req.isEnabled())));
     }
 
+    @io.aegis.passport.contracts.RecentAuth
     @PostMapping("/admin/users/batch/roles")
     @RequirePermission(PermissionCatalog.USER_WRITE)
     @Audit(module = "user", action = "BATCH_ASSIGN_ROLE", description = "批量分配角色")
@@ -131,14 +136,16 @@ public class UserController {
         return ResponseEntity.ok(ApiResult.ok());
     }
 
+    @io.aegis.passport.contracts.RecentAuth
     @PostMapping("/admin/users/batch/delete")
     @RequirePermission(PermissionCatalog.USER_DELETE)
     @Audit(module = "user", action = "BATCH_DELETE", description = "批量删除用户")
     public ResponseEntity<ApiResult<Void>> batchDelete(@RequestBody BatchDeleteRequest req) {
-        userService.batchDelete(req.getUserIds(), SecurityUtils.currentUsername());
+        userService.batchDelete(req.getUserIds(), CurrentActor.currentUsername());
         return ResponseEntity.ok(ApiResult.ok());
     }
 
+    @io.aegis.passport.contracts.RecentAuth
     @PostMapping("/admin/users/{id}/roles")
     @RequirePermission(PermissionCatalog.USER_WRITE)
     @Audit(module = "user", action = "ASSIGN_ROLE", description = "分配角色", targetExpression = "#id")
@@ -147,6 +154,7 @@ public class UserController {
         return ResponseEntity.ok(ApiResult.ok());
     }
 
+    @io.aegis.passport.contracts.RecentAuth
     @PostMapping("/admin/users/{id}/ban")
     @RequirePermission(PermissionCatalog.USER_BAN)
     @Audit(module = "user", action = "BAN_USER", description = "封禁/解封用户", targetExpression = "#id")

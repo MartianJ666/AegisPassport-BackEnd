@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.*;
 public class OrganizationController {
     private final OrganizationService service;
     public record Edit(@NotBlank @Size(max=100) String name,@Size(max=255) String description) {}
-    public record Membership(boolean member) {}
+    public record Membership(boolean member,String version) {}
     @GetMapping @RequirePermission({PermissionCatalog.ORGANIZATION_READ,PermissionCatalog.USER_WRITE,PermissionCatalog.CLIENT_WRITE})
     public Object list(){return ApiResult.ok(service.list());}
     @PostMapping @RequirePermission(PermissionCatalog.ORGANIZATION_WRITE)
@@ -28,11 +28,13 @@ public class OrganizationController {
     public Object delete(@PathVariable Long id){service.delete(id);return ApiResult.ok();}
     @GetMapping("/{id}/members") @RequirePermission(value={PermissionCatalog.ORGANIZATION_READ,PermissionCatalog.USER_READ},requireAll=true)
     public Object members(@PathVariable Long id){return ApiResult.ok(service.members(id));}
+    @io.aegis.passport.contracts.RecentAuth
     @PutMapping("/{id}/members/{userId}") @RequirePermission(value={PermissionCatalog.ORGANIZATION_WRITE,PermissionCatalog.USER_WRITE},requireAll=true)
     @Audit(module="organization",action="ASSIGN_ORGANIZATION",description="调整组织成员")
-    public Object member(@PathVariable Long id,@PathVariable Long userId,@RequestBody Membership req){service.setMember(id,userId,req.member());return ApiResult.ok();}
+    public Object member(@PathVariable Long id,@PathVariable Long userId,@RequestBody Membership req){service.move(id,userId,req.member(),req.version(),true);return ApiResult.ok();}
     @GetMapping("/{id}/apps") @RequirePermission(value={PermissionCatalog.ORGANIZATION_READ,PermissionCatalog.CLIENT_READ},requireAll=true)
     public Object apps(@PathVariable Long id){return ApiResult.ok(service.apps(id));}
+    @io.aegis.passport.contracts.RecentAuth
     @PutMapping("/{id}/apps") @RequirePermission(value={PermissionCatalog.ORGANIZATION_WRITE,PermissionCatalog.CLIENT_WRITE},requireAll=true)
     @Audit(module="organization",action="ORGANIZATION_APP_ACCESS",description="调整组织应用门禁")
     public Object apps(@PathVariable Long id,@RequestBody Map<String,Boolean> req){service.setApps(id,req);return ApiResult.ok();}

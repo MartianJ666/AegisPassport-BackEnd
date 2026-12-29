@@ -1,6 +1,6 @@
-package io.aegis.passport.security;
+package io.aegis.passport.user;
 import io.aegis.passport.audit.AuditLogService;
-import io.aegis.passport.user.UserRepository;
+import io.aegis.passport.common.CurrentActor;
 import io.aegis.passport.user.entity.User;
 import java.time.Instant;
 import lombok.RequiredArgsConstructor; import lombok.extern.slf4j.Slf4j;
@@ -15,7 +15,7 @@ import org.springframework.stereotype.Service; import org.springframework.transa
  * a misconfigured client locking out a legitimate user.
  */
 @Slf4j @Service @RequiredArgsConstructor
-public class SecurityViolationService {
+public class SecurityViolationService implements io.aegis.passport.contracts.ViolationRecorder {
     /** Sentinel for a permanent (no-expiry) ban stored in banned_until. */
     private static final Instant PERMANENT_BAN = Instant.parse("2999-12-31T23:59:59Z");
     private final UserRepository userRepository;
@@ -35,6 +35,9 @@ public class SecurityViolationService {
     @Transactional
     public void setBan(Long userId, boolean ban, int durationHours) {
         if (ban) {
+            if (CurrentActor.currentPrincipal().filter(p -> userId.equals(p.getId())).isPresent())
+                throw io.aegis.passport.common.exception.BusinessException.of(
+                    io.aegis.passport.common.exception.ErrorCode.BAD_REQUEST, "不可封禁自己的账号");
             Instant bannedUntil = durationHours > 0 ? Instant.now().plusSeconds(durationHours * 3600L) : PERMANENT_BAN;
             userRepository.setBanStatus(userId, 0, bannedUntil);
             auditLogService.recordAsync("安全审计", "封禁账户", durationHours > 0 ? "管理员封禁账户" + durationHours + "小时" : "管理员永久封禁账户", null, String.valueOf(userId), null, null, "SYSTEM", true, null, 0);

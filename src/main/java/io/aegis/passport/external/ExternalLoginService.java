@@ -3,22 +3,14 @@ package io.aegis.passport.external;
 import io.aegis.passport.common.exception.BusinessException;
 import io.aegis.passport.common.exception.ErrorCode;
 import io.aegis.passport.external.entity.ExternalIdentity;
-import io.aegis.passport.rbac.PermissionResolver;
-import io.aegis.passport.security.JwtTokenProvider;
-import io.aegis.passport.security.PassportUserPrincipal;
-import io.aegis.passport.user.UserRepository;
 import io.aegis.passport.user.UserService;
 import io.aegis.passport.user.entity.User;
-import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import jakarta.servlet.http.HttpSession;
 import java.time.Instant;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -27,11 +19,8 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class ExternalLoginService {
     private final ExternalIdentityRepository identities;
-    private final UserRepository users;
+    private final ExternalSessionIssuer issuer;
     private final UserService userService;
-    private final PermissionResolver permissionResolver;
-    private final JwtTokenProvider jwtTokenProvider;
-    private final io.aegis.passport.session.SessionService sessionService;
 
     /** Self-service sign-up switch: gates first-login auto-creation of accounts. */
     @Value("${passport.registration.self-service-enabled:true}")
@@ -53,24 +42,7 @@ public class ExternalLoginService {
      */
     @Transactional
     public String reissue(User user, HttpServletRequest request, HttpServletResponse response) {
-        var deviceSession = sessionService.create(user, request, "EXTERNAL");
-        var principal = new PassportUserPrincipal(user, permissionResolver.roleCodes(user.getId()),
-                permissionResolver.effectivePermissions(user.getId()));
-        SecurityContextHolder.getContext().setAuthentication(
-                new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
-        HttpSession session = request.getSession(true);
-        request.changeSessionId();
-        session.setAttribute("SPRING_SECURITY_CONTEXT", SecurityContextHolder.getContext());
-        String token = jwtTokenProvider.generate(user.getId(), user.getUsername(), deviceSession.getId());
-        Cookie cookie = new Cookie("__Host-passport-token", token);
-        cookie.setPath("/");
-        cookie.setSecure(true);
-        cookie.setHttpOnly(true);
-        cookie.setMaxAge(7 * 24 * 3600);
-        cookie.setAttribute("SameSite", "Lax");
-        response.addCookie(cookie);
-        userService.recordLogin(user.getUsername());
-        return token;
+        return issuer.issue(user, request, response);
     }
 
     private User resolveUser(ExternalProviderIdentity external) {
@@ -82,7 +54,7 @@ public class ExternalLoginService {
             User linked = existing.getUser();
             String verified = normalizeEmail(external.verifiedEmail());
             if (verified != null && verified.equalsIgnoreCase(linked.getEmail())) {
-                linked.setEmailVerified(true); users.save(linked);
+                userService.confirmProviderEmail(linked, verified);
             }
             return linked;
         }

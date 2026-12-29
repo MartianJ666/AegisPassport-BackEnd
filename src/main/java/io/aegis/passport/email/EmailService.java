@@ -47,6 +47,11 @@ public class EmailService {
                 + "<p>验证码 10 分钟内有效。如非本人操作请忽略本邮件。</p>");
     }
 
+    public boolean sendIdentityNotice(String to,String kind) {
+        String text=org.springframework.web.util.HtmlUtils.htmlEscape(kind);
+        return send(to,"Passport 账号安全通知","<p>你的 Passport 账号刚刚完成了以下操作。</p><p>"+text+"</p><p>如非本人操作，请尽快联系管理员并检查已登录设备。</p>");
+    }
+
     public void sendTest(String to) {
         if (!send(to, "Aegis Passport — 邮件测试", "<p>SMTP 配置测试邮件，收到则表示配置正确。</p>"))
             throw io.aegis.passport.common.exception.BusinessException.of(io.aegis.passport.common.exception.ErrorCode.BAD_REQUEST, "测试邮件发送失败，请检查 SMTP 配置和服务器日志");
@@ -55,7 +60,7 @@ public class EmailService {
     private boolean send(String to, String subject, String html) {
         Optional<EmailConfig> cfgOpt = configRepo.findTopByOrderByIdAsc();
         if (cfgOpt.isEmpty() || !cfgOpt.get().isEnabled()) {
-            log.warn("[Email] 邮件服务未启用，跳过发送 to={}", to);
+            log.warn("[Email] 邮件服务未启用，跳过发送");
             return false;
         }
         EmailConfig cfg = cfgOpt.get();
@@ -69,10 +74,10 @@ public class EmailService {
             helper.setSubject(subject);
             helper.setText(html, true);
             sender.send(msg);
-            log.info("[Email] 发送成功 to={} subject={}", to, subject);
+            log.debug("[Email] 邮件已提交");
             return true;
         } catch (Exception e) {
-            log.error("[Email] 发送失败 to={}: {}", to, e.getMessage());
+            log.error("[Email] 发送失败，错误类型 {}", e.getClass().getSimpleName());
             return false;
         }
     }

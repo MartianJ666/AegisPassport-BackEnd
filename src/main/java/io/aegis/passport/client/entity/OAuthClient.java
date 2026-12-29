@@ -1,7 +1,6 @@
 package io.aegis.passport.client.entity;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import io.aegis.passport.user.entity.User;
 import jakarta.persistence.*;
 import java.time.Instant;
 import lombok.AllArgsConstructor;
@@ -37,6 +36,7 @@ public class OAuthClient {
 
     /** BCrypt-encoded secret. */
     @Column(name = "client_secret", nullable = false)
+    @JsonIgnore
     private String clientSecret;
 
     @Column(name = "client_name", nullable = false, length = 100)
@@ -84,13 +84,10 @@ public class OAuthClient {
     @Builder.Default
     private boolean enabled = true;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "owner_id")
-    // owner -> roles -> permissions is a lazy graph; serializing it with
-    // open-in-view disabled throws LazyInitializationException (500) on every
-    // /api/clients response. The frontend doesn't display the owner, so drop it.
+    /** Stable owner identity. Existing owner_id foreign key is managed by Flyway. */
+    @Column(name = "owner_id")
     @JsonIgnore
-    private User owner;
+    private Long ownerId;
 
     /** Comma-separated role codes allowed to use this client (empty = all). */
     @Column(name = "allowed_roles", length = 300)

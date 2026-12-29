@@ -37,6 +37,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class TempAuthController {
 
+    @org.springframework.beans.factory.annotation.Autowired private io.aegis.passport.security.SessionProofs proofs;
     private final AuthenticationManager authenticationManager;
     private final RsaTransportService rsa;
     private final TempAuthTokenService tempAuthTokenService;
@@ -75,6 +76,8 @@ public class TempAuthController {
         var principal = (PassportUserPrincipal) authentication.getPrincipal();
         var client = clients.findByClientId(clientId).orElse(null);
         var targetUser = users.findByUsername(principal.getUsername()).orElse(null);
+        if(targetUser!=null && proofs.enabled() && proofs.enrolled(targetUser.getId()))
+            throw io.aegis.passport.common.exception.BusinessException.of(io.aegis.passport.common.exception.ErrorCode.FORBIDDEN,"该账号已开启双重验证，请从主站登录后再授权");
         if (targetUser == null || targetUser.isNeedsSetup() || !io.aegis.passport.client.ClientAccessPolicy.allowed(client, targetUser)) {
             throw BusinessException.of(ErrorCode.FORBIDDEN, "此账号无法访问该应用，请选择有权限的团队账号");
         }
@@ -94,7 +97,7 @@ public class TempAuthController {
             clientAccountRepository.save(existing);
         }
 
-        String tempToken = tempAuthTokenService.create(clientId, principal.getUsername());
+        String tempToken = tempAuthTokenService.create(clientId, principal);
         boolean hasConsent = consentRepository
                 .findByClientIdAndPrincipalName(clientId, principal.getUsername())
                 .map(c -> !c.isExpired())

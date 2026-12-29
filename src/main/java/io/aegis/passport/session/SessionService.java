@@ -14,8 +14,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
-public class SessionService {
-    public static final String SESSION_ATTRIBUTE = "passport.session-id";
+public class SessionService implements io.aegis.passport.contracts.AccountSessions {
+    public static final String SESSION_ATTRIBUTE = io.aegis.passport.contracts.AccountSessions.SESSION_ATTRIBUTE;
     public static final String DEVICE_HEADER = "X-Device-ID";
     private static final int ONLINE_SECONDS = 300;
     private final AuthSessionRepository repo;
@@ -27,12 +27,10 @@ public class SessionService {
     @Transactional
     public AuthSession create(User user, HttpServletRequest request, String method) {
         Instant now = Instant.now();
-        User locked = users.findById(user.getId()).orElseThrow();
-        if (!config.allowMultipleDevices()) {
-            var oldIds=repo.findByUser_IdOrderByLastSeenAtDesc(locked.getId()).stream().filter(s->s.isActiveAt(now)).map(AuthSession::getId).toList();
-            repo.revokeActiveForUserExcept(locked.getId(), "__new__", now, "SINGLE_DEVICE_LOGIN", locked.getUsername());
-            if(!oldIds.isEmpty())events.publishEvent(new RevokedSessions(oldIds));
-        }
+        User locked = users.lockById(user.getId()).orElseThrow();
+        if(!locked.isEnabled() || locked.isLocked() || locked.isBanned())
+            throw io.aegis.passport.common.exception.BusinessException.of(io.aegis.passport.common.exception.ErrorCode.FORBIDDEN);
+        if (!config.allowMultipleDevices()) revokeActiveExcept(locked.getId(), "__new__", now, "SINGLE_DEVICE_LOGIN", locked.getUsername());
         AuthSession session = AuthSession.builder().id(UUID.randomUUID().toString()).user(locked).deviceHash(sha256(requireDeviceId(request)))
                 .deviceLabel(deviceLabel(request)).ipAddress(clientIp(request)).userAgent(trim(request.getHeader("User-Agent"), 500))
                 .authMethod(method).createdAt(now).lastSeenAt(now).expiresAt(now.plusMillis(604800000L)).build();
@@ -63,9 +61,22 @@ public class SessionService {
         if (!removed.isEmpty()) events.publishEvent(new RevokedSessions(removed));
         return count;
     }
-    @Transactional public int revokeOtherSessions(Long userId,String exceptId,String actor) {
-        var ids=repo.findByUser_IdOrderByLastSeenAtDesc(userId).stream().filter(s->!Objects.equals(exceptId,s.getId()) && s.isActiveAt(Instant.now())).map(AuthSession::getId).toList();
-        return revokeOwned(userId,ids,actor,"PASSWORD_CHANGED");
+    @Transactional
+    public int revokeOthers(Long uid, String sid, String reason, String actor) {
+        if (!active(sid,uid)) throw io.aegis.passport.common.exception.BusinessException.of(
+                io.aegis.passport.common.exception.ErrorCode.UNAUTHORIZED);
+        return revokeActiveExcept(uid, sid, Instant.now(), reason, actor);
+    }
+    @Transactional
+    public int revokeAccount(Long uid,String actor,String cause) {
+        return revokeActiveExcept(uid, "__all__", Instant.now(), cause, actor);
+    }
+    private int revokeActiveExcept(Long uid, String keep, Instant now, String reason, String actor) {
+        var ids = repo.findByUser_IdOrderByLastSeenAtDesc(uid).stream()
+                .filter(s -> s.isActiveAt(now) && !keep.equals(s.getId())).map(AuthSession::getId).toList();
+        int count = repo.revokeActiveForUserExcept(uid,keep,now,reason,actor);
+        if (count > 0) events.publishEvent(new RevokedSessions(ids));
+        return count;
     }
     @Transactional public int globalLogout(String currentSessionId, String actor) { return repo.revokeAllExcept(currentSessionId==null?"__none__":currentSessionId,Instant.now(),"ADMIN_GLOBAL_LOGOUT",actor); }
     public static String sessionId(HttpServletRequest request) { return request.getAttribute("passport.session-id") instanceof String s?s:null; }

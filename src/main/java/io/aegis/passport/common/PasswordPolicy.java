@@ -1,4 +1,4 @@
-package io.aegis.passport.security;
+package io.aegis.passport.common;
 import java.nio.charset.StandardCharsets;
 import io.aegis.passport.common.exception.BusinessException;
 import io.aegis.passport.common.exception.ErrorCode;

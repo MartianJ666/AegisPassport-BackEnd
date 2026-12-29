@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 @SpringBootTest @ActiveProfiles("local")
-@TestPropertySource(properties={"spring.datasource.url=jdbc:h2:mem:admin-grant-regression;MODE=MySQL;DB_CLOSE_DELAY=-1","spring.flyway.enabled=false","spring.jpa.hibernate.ddl-auto=create-drop","passport.bootstrap-admin.password=local-regression-only-password","passport.jwt.secret=local-regression-only-secret-at-least-32bytes","passport.upload.dir=build/test-uploads","passport.oidc.key-dir=build/test-keys"})
+@TestPropertySource(properties={"passport.policy.approval-required=false","spring.datasource.url=jdbc:h2:mem:admin-grant-regression;MODE=MySQL;DB_CLOSE_DELAY=-1","spring.flyway.enabled=false","spring.jpa.hibernate.ddl-auto=create-drop","passport.bootstrap-admin.password=local-regression-only-password","passport.jwt.secret=local-regression-only-secret-at-least-32bytes","passport.upload.dir=build/test-uploads","passport.oidc.key-dir=build/test-keys"})
 @Transactional
 class AdminAppAccessTests {
  @Autowired AdminAppAccessService grants; @Autowired OAuthClientRepository clients;
@@ -25,8 +25,9 @@ class AdminAppAccessTests {
  @Autowired org.springframework.web.context.WebApplicationContext web;
  @Autowired io.aegis.passport.session.SessionService sessions; @Autowired io.aegis.passport.security.JwtTokenProvider tokens;
  private User user(String name,String role){var r=new RegisterRequest();r.setUsername(name);r.setPassword("test-only-password");r.setGroups(Set.of(role));return userService.registerUser(r,true);}
- private OAuthClient app(String id,User owner){return clients.saveAndFlush(OAuthClient.builder().clientId(id).clientName(id).clientSecret("test-only").redirectUris("https://example.invalid/callback").owner(owner).allowedRoles("admin").organizationRestricted(true).build());}
- private String token(User u){var s=sessions.create(u,new org.springframework.mock.web.MockHttpServletRequest(),"TEST");return tokens.generate(u.getId(),u.getUsername(),s.getId());}
+ private OAuthClient app(String id,User owner){return clients.saveAndFlush(OAuthClient.builder().clientId(id).clientName(id).clientSecret("test-only").redirectUris("https://example.invalid/callback").ownerId(owner.getId()).allowedRoles("admin").organizationRestricted(true).build());}
+ @Autowired io.aegis.passport.security.SessionProofs proofs;
+ private String token(User u){var s=sessions.create(u,new org.springframework.mock.web.MockHttpServletRequest(),"TEST");proofs.mark(u.getId(),s.getId(),"PASSWORD");return tokens.generate(u.getId(),u.getUsername(),s.getId());}
  @Test void temporaryPermanentAndRevokedGrantsPersistAndRespectExpiry(){
   var u=user("grant-temporary","user");var c=app("grant-temp-app",u);assertFalse(ClientAccessPolicy.allowed(c,u));
   var start=Instant.now();var view=grants.set(u.getId(),c.getClientId(),"allow",2);assertEquals("allow",view.mode());assertNotNull(view.expiresAt());assertTrue(view.expiresAt().isAfter(start.plusSeconds(7199)));assertTrue(view.effectiveAllowed());

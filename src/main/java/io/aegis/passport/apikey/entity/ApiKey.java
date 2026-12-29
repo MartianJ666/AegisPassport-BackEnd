@@ -42,6 +42,18 @@ public class ApiKey {
     @Column(name = "api_secret", nullable = false)
     private String apiSecret;
 
+    // Null consumer identifies credentials from the original issuer only.
+    @Column(name="consumer_id",length=128)
+    private String consumerId;
+    @Column(name="service_account",nullable=false)
+    @Builder.Default private boolean serviceAccount=false;
+    @Column(name="subject_id",length=64)
+    private String subjectId;
+    @Column(name="retired_ms")
+    private Long retiredMs;
+    @Column(name="successor_id")
+    private Long successorId;
+
     @Column(length = 500)
     private String scopes;
 

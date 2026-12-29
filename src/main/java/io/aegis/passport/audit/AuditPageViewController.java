@@ -1,7 +1,7 @@
 package io.aegis.passport.audit;
 
 import io.aegis.passport.common.api.ApiResult;
-import io.aegis.passport.security.SecurityUtils;
+import io.aegis.passport.common.CurrentActor;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
@@ -27,7 +27,7 @@ public class AuditPageViewController {
     @PostMapping("/page-view")
     public ResponseEntity<ApiResult<Void>> pageView(@RequestBody PageViewRequest body,
                                                     HttpServletRequest request) {
-        String operator = SecurityUtils.currentUsername();
+        String operator = CurrentActor.currentUsername();
         String xff = request.getHeader("X-Forwarded-For");
         String ip = xff != null && !xff.isBlank() ? xff.split(",")[0].trim() : request.getRemoteAddr();
         auditLogService.recordAsync(

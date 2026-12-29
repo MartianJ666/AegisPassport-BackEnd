@@ -1,6 +1,6 @@
 package io.aegis.passport.audit;
 
-import io.aegis.passport.security.SecurityUtils;
+import io.aegis.passport.common.CurrentActor;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Map;
@@ -33,7 +33,7 @@ public class AuditAspect {
     @Around("@annotation(auditAnnotation)")
     public Object audit(ProceedingJoinPoint jp, Audit auditAnnotation) throws Throwable {
         long start = System.currentTimeMillis();
-        String username = SecurityUtils.currentUsername();
+        String username = CurrentActor.currentUsername();
         HttpServletRequest req = currentRequest();
         String ip = req != null ? extractIp(req) : null;
         String path = req != null ? req.getRequestURI() : null;

@@ -13,15 +13,11 @@ import io.aegis.passport.user.entity.User;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.GrantedAuthority;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -55,7 +51,6 @@ public class ConsentRedirectController {
     public void redirect(HttpServletRequest request, HttpServletResponse response) throws IOException {
         String clientId = request.getParameter("client_id");
         String state = request.getParameter("state");
-        String scope = request.getParameter("scope");
 
         String base = consentBaseUrl();
 
@@ -66,19 +61,17 @@ public class ConsentRedirectController {
         // switch or another tab changing the browser's main login cookie.
         var pending = state == null ? null : authorizations.findByToken(state, new org.springframework.security.oauth2.server.authorization.OAuth2TokenType("state"));
         org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest original = pending == null ? null : pending.getAttribute(org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest.class.getName());
-        if (original == null || !java.util.Objects.equals(clientId, original.getClientId())) {
+        if (original == null || !java.util.Objects.equals(clientId, original.getClientId())
+                || !tokenService.takeBinding(request, state, pending.getPrincipalName(), clientId)) {
             response.sendRedirect(base + "/oauth2/consent?denied=1");
             return;
         }
 
         var policyClient=clientRepository.findByClientId(clientId==null?"":clientId).orElse(null);
         var policyUser=userRepository.findByUsername(pending.getPrincipalName()).orElse(null);
-        if(!io.aegis.passport.client.ClientAccessPolicy.allowed(policyClient,policyUser)) {
+        String sid=io.aegis.passport.session.SessionService.sessionId(request);
+        if(sid == null || policyUser == null || !io.aegis.passport.client.ClientAccessPolicy.allowed(policyClient,policyUser)) {
             response.sendRedirect(base+"/oauth2/consent?denied=1");return;
-        }
-
-        String username = pending.getPrincipalName();
-        if (username != null && !username.isBlank()) {
         }
 
         List<String> scopes = List.copyOf(original.getScopes());
@@ -89,7 +82,8 @@ public class ConsentRedirectController {
         // the consent token lets the POST re-apply the correct principal for SAS.
         String currentUser = pending.getPrincipalName();
         String token = tokenService.create(clientId != null ? clientId : "",
-                scopes, state, currentUser != null ? currentUser : "");
+                scopes, state, currentUser != null ? currentUser : "",
+                SecurityUtils.currentUserId(), sid, policyUser.getId());
         response.sendRedirect(base + "/oauth2/consent?token=" + token);
     }
 
@@ -116,8 +110,19 @@ public class ConsentRedirectController {
         body.put("authorizeUrl", authorizeUrl);
         var pending = entry.state() == null ? null : authorizations.findByToken(entry.state(), new org.springframework.security.oauth2.server.authorization.OAuth2TokenType("state"));
         org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest original = pending == null ? null : pending.getAttribute(org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest.class.getName());
-        if (original != null && java.util.Objects.equals(original.getClientId(), entry.clientId())) {
-            body.put("accountConfirmToken", accountConfirmTokenService.create(entry.clientId(), entry.username(), original.getAuthorizationRequestUri()));
+        if (original != null && java.util.Objects.equals(original.getClientId(), entry.clientId())
+                && entry.browserId() != null) {
+            // A new confirmation belongs to the original browser owner, even when
+            // the pending grant belongs to a temporarily selected account.
+            String restartUrl = org.springframework.web.util.UriComponentsBuilder
+                    .fromUri(java.net.URI.create(original.getAuthorizationRequestUri()))
+                    .replaceQueryParam("aegis_account_confirmed")
+                    .replaceQueryParam("aegis_confirm_token")
+                    .replaceQueryParam("aegis_temp_token")
+                    .build(true).toUriString();
+            userRepository.findById(entry.browserId()).ifPresent(browser ->
+                    body.put("accountConfirmToken", accountConfirmTokenService.create(
+                            entry.clientId(), browser.getUsername(), restartUrl)));
         }
 
         // Prefer the account captured in the consent token (which works cross-origin on

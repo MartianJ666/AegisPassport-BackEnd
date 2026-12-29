@@ -23,15 +23,16 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Slf4j
 @Component
-@Order(10)
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "passport.rollout.standby", havingValue = "false", matchIfMissing = true)
 @RequiredArgsConstructor
 public class RbacInitializer {
 
     private final PermissionRepository permissionRepository;
     private final RoleRepository roleRepository;
-    private final PermissionResolver permissionResolver;
 
     @EventListener(ApplicationReadyEvent.class)
+    @Order(10)
     @Transactional
     public void seed() {
         int newPerms = 0;
@@ -63,10 +64,6 @@ public class RbacInitializer {
         }
         log.info("[RBAC] 权限目录已同步：新增权限 {} 项，内置角色 {} 个",
                 newPerms, PermissionCatalog.BUILTIN_ROLES.size());
-        // Freshly-seeded permissions may not be visible to cached principal
-        // instances from a previous startup (e.g. Redis). Invalidate everything
-        // so the next JWT filter execution picks up the latest catalog.
-        permissionResolver.evictAll();
     }
 
     private Set<Permission> resolve(java.util.List<String> codes) {

@@ -1,6 +1,6 @@
 package io.aegis.passport.user;
-import io.aegis.passport.auth.dto.AuthDtos.ChangePasswordRequest;
-import io.aegis.passport.auth.dto.AuthDtos.RegisterRequest;
+import io.aegis.passport.user.dto.UserDtos.ChangePasswordRequest;
+import io.aegis.passport.user.dto.UserDtos.RegisterRequest;
 import io.aegis.passport.common.exception.BusinessException;
 import io.aegis.passport.common.exception.ErrorCode;
 import io.aegis.passport.rbac.PermissionResolver;
@@ -18,12 +18,17 @@ import org.springframework.util.StringUtils;
 public class UserService {
     private final UserRepository userRepository;
     private final RoleRepository roleRepository;
+    private final AccountLifecycle lifecycle;
+    private final io.aegis.passport.user.AccountNotifications notices;
+    private final io.aegis.passport.contracts.AccountSessions sessions;
+    private final io.aegis.passport.client.AccessPlanning planning;
     private final io.aegis.passport.organization.OrganizationRepository organizationRepository;
     private final PasswordEncoder passwordEncoder;
     private final PermissionResolver permissionResolver;
-    private final io.aegis.passport.auth.VerificationCodeService verificationCodes;
-    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
-    private final org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService authorizations;
+    private final io.aegis.passport.contracts.VerificationCodes verificationCodes;
+    private final io.aegis.passport.contracts.PrincipalConsents consents;
+    private final io.aegis.passport.contracts.PrincipalLinks links;
+    private final io.aegis.passport.contracts.OAuthGrantRevocation authorizations;
     @Transactional(readOnly = true)
     public UserView getByUsername(String username) {
         User user = require(username);
@@ -33,7 +38,7 @@ public class UserService {
     }
     @Transactional
     public User registerUser(RegisterRequest req, boolean adminContext) {
-        io.aegis.passport.security.PasswordPolicy.validate(req.getPassword());
+        io.aegis.passport.common.PasswordPolicy.validate(req.getPassword());
         String name = req.getUsername() == null ? "" : req.getUsername().trim();
         if (name.length() < 3 || name.length() > 50 || name.chars().anyMatch(Character::isWhitespace))
             throw BusinessException.of(ErrorCode.BAD_REQUEST, "用户名需 3-50 个字符，且不能包含空白字符");
@@ -56,6 +61,7 @@ public class UserService {
         if(StringUtils.hasText(req.getOrgName()) && req.getOrganizationId()==null)throw BusinessException.of(ErrorCode.BAD_REQUEST,"请从已创建的组织中选择");
         User user = User.builder().username(req.getUsername()).password(passwordEncoder.encode(req.getPassword())).email(email).emailVerified(!adminContext && email != null).phone(req.getPhone()).orgName(null).nickname(req.getNickname()).primaryRole(roleCode).roles(roles).enabled(!adminContext || req.getEnabled()==null || req.getEnabled()).build();
         applyOrganization(user,req.getOrganizationId());
+        io.aegis.passport.client.AccessPlanning.verifyScope(roles,user.getOrganizationId());
         clearPrincipalArtifacts(name);
         return userRepository.save(user);
     }
@@ -74,13 +80,11 @@ public class UserService {
         }
         if (username.equals(oldUsername)) return user;
         clearPrincipalArtifacts(username); // orphaned rows from a previously deleted account
-        jdbc.update("UPDATE oauth_consents SET principal_name=? WHERE principal_name=?", username, oldUsername);
-        jdbc.update("UPDATE oauth_client_accounts SET owner_username=? WHERE owner_username=?", username, oldUsername);
-        jdbc.update("UPDATE oauth_client_accounts SET app_username=? WHERE app_username=?", username, oldUsername);
+        consents.rename(oldUsername, username);
+        links.rename(oldUsername, username);
         revokeOAuth(oldUsername);
         user.setUsername(username);
         userRepository.save(user);
-        permissionResolver.evict(user.getId());
         return user;
     }
 
@@ -99,8 +103,10 @@ public class UserService {
         do {
             username = "ext-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 20);
         } while (userRepository.existsByUsername(username));
-        String placeholderPassword = java.util.UUID.randomUUID().toString().replace("-", "")
-                + java.util.UUID.randomUUID().toString().replace("-", "");
+        byte[] generated = new byte[32];
+        new java.security.SecureRandom().nextBytes(generated);
+        String placeholderPassword = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(generated);
+        java.util.Arrays.fill(generated,(byte)0);
         User user = User.builder().username(username).password(passwordEncoder.encode(placeholderPassword))
                 .email(email).emailVerified(email != null).nickname(StringUtils.hasText(nickname) ? nickname.trim() : null)
                 .avatar(StringUtils.hasText(avatar) ? avatar.trim() : null)
@@ -123,6 +129,7 @@ public class UserService {
             if (email != null) email = email.toLowerCase(java.util.Locale.ROOT);
             if (!java.util.Objects.equals(email, user.getEmail())) {
                 if (email != null && userRepository.existsByEmail(email)) throw BusinessException.of(ErrorCode.USER_ALREADY_EXISTS, "邮箱已被占用");
+                notices.notifyTrusted(user,"已更换联系邮箱");
                 user.setEmail(email);
                 user.setEmailVerified(false);
             }
@@ -135,11 +142,14 @@ public class UserService {
         return UserView.from(userRepository.save(user));
     }
     @Transactional
-    public void changePassword(String username, ChangePasswordRequest req) {
+    public void changePassword(String username, ChangePasswordRequest req, String sessionId) {
         User user = userRepository.findByUsername(username).orElseThrow(() -> BusinessException.of(ErrorCode.USER_NOT_FOUND));
         if (!passwordEncoder.matches(req.getOldPassword(), user.getPassword())) throw BusinessException.of(ErrorCode.INVALID_CREDENTIALS, "原密码错误");
-        io.aegis.passport.security.PasswordPolicy.validate(req.getNewPassword());
+        io.aegis.passport.common.PasswordPolicy.validate(req.getNewPassword());
         user.setPassword(passwordEncoder.encode(req.getNewPassword())); userRepository.save(user);
+        sessions.revokeOthers(user.getId(), sessionId, "PASSWORD_CHANGED", username);
+        revokeOAuth(username);
+        notices.notifyTrusted(user,"已修改登录密码，其他设备已退出");
     }
     @Transactional
     public void updateAvatar(String username, String avatarUrl, String md5) {
@@ -152,13 +162,12 @@ public class UserService {
     @Transactional
     public UserView adminUpdateUser(Long id, AdminUpdateUserRequest req, PasswordEncoder encoder) {
         if (req.getPassword() != null) throw BusinessException.of(ErrorCode.BAD_REQUEST, "请使用专用的重置密码功能修改密码");
-        User user = userRepository.findById(id).orElseThrow(() -> BusinessException.of(ErrorCode.USER_NOT_FOUND));
-        if(req.getOrganizationId()!=null)applyOrganization(user,req.getOrganizationId());
-        if (req.getGroups() != null) {
-            Set<Role> groups = resolveGroups(req.getGroups());
-            user.setRoles(groups);
-            user.setPrimaryRole(groups.iterator().next().getCode());
-        }
+        User user = userRepository.lockById(id).orElseThrow(() -> BusinessException.of(ErrorCode.USER_NOT_FOUND));
+        if (Boolean.TRUE.equals(req.getLocked()) && io.aegis.passport.common.CurrentActor.currentPrincipal()
+                .filter(p -> id.equals(p.getId())).isPresent())
+            throw BusinessException.of(ErrorCode.BAD_REQUEST,"不可锁定自己的账号");
+        planning.update(user,req.getOrganizationId(),req.getGroups(),req.getPolicyVersion(),
+            io.aegis.passport.common.CurrentActor.currentPrincipal().isPresent());
         if (req.getNickname() != null) user.setNickname(optional(req.getNickname()));
         if (req.getPhone() != null) user.setPhone(optional(req.getPhone()));
         if (req.getOrgName() != null) {
@@ -174,45 +183,68 @@ public class UserService {
                 var owner=userRepository.findByEmail(email).orElse(null);
                 if(owner!=null && !owner.getId().equals(id))throw BusinessException.of(ErrorCode.USER_ALREADY_EXISTS,"邮箱已被占用");
             }
+            notices.notifyTrusted(user,"管理员已变更联系邮箱");
             user.setEmail(email); user.setEmailVerified(false);
         }
-        if (req.getEnabled() != null) user.setEnabled(req.getEnabled());
+        if (req.getEnabled() != null) lifecycle.setEnabled(id,req.getEnabled());
         if (req.getLocked() != null) user.setLocked(req.getLocked());
-        userRepository.save(user); permissionResolver.evict(user.getId());
+        userRepository.save(user);
         return UserView.from(user);
     }
     @Transactional
     public void assignRoles(Long userId, Set<String> roleCodes) {
-        User user = userRepository.findById(userId).orElseThrow(() -> BusinessException.of(ErrorCode.USER_NOT_FOUND));
-        Set<Role> roles = resolveGroups(roleCodes);
-        user.setRoles(roles);
-        if (!roles.isEmpty()) user.setPrimaryRole(roles.iterator().next().getCode());
-        userRepository.save(user); permissionResolver.evict(userId);
+        User user = userRepository.lockById(userId).orElseThrow(() -> BusinessException.of(ErrorCode.USER_NOT_FOUND));
+        planning.update(user,null,roleCodes,null,false);
     }
     @Transactional
     public int batchSetEnabled(java.util.List<Long> ids, boolean enabled) {
-        int n = userRepository.batchSetEnabled(ids, enabled);
-        ids.forEach(permissionResolver::evict); return n;
+        if(ids==null || ids.isEmpty() || ids.size()>100 || ids.stream().anyMatch(java.util.Objects::isNull))
+            throw BusinessException.of(ErrorCode.BAD_REQUEST,"请选择 1 至 100 个账号");
+        var distinct=new java.util.TreeSet<>(ids);
+        distinct.forEach(id->lifecycle.setEnabled(id,enabled));
+        return distinct.size();
     }
     @Transactional
     public void batchDelete(java.util.List<Long> ids, String operatorUsername) {
         for (Long id : ids) {
             User user = userRepository.findById(id).orElse(null);
             if (user != null && !user.getUsername().equals(operatorUsername)) {
+                lifecycle.beforeDelete(user);
                 clearPrincipalArtifacts(user.getUsername());
                 revokeOAuth(user.getUsername());
-                permissionResolver.evict(id); userRepository.delete(user);
+                userRepository.delete(user);
             }
         }
     }
     public boolean existsByUsername(String username) { return userRepository.existsByUsername(username); }
     private void revokeOAuth(String username) {
-        if (authorizations instanceof io.aegis.passport.oauth.AuditedOAuth2AuthorizationService audited) audited.revokeByPrincipal(username, null);
+        authorizations.revokeByPrincipal(username, null);
     }
     private void clearPrincipalArtifacts(String username) {
-        jdbc.update("DELETE FROM oauth_consents WHERE principal_name=?", username);
-        jdbc.update("DELETE FROM oauth_client_accounts WHERE owner_username=? OR app_username=?", username, username);
+        consents.forget(username);
+        links.forget(username);
     }
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void confirmProviderEmail(User user, String verified) {
+        if (verified == null || !verified.equalsIgnoreCase(user.getEmail()))
+            throw BusinessException.of(ErrorCode.BAD_REQUEST);
+        user.setEmailVerified(true);
+        userRepository.save(user);
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void finishExternalAccount(User user, String username, String email, String encodedPassword) {
+        if (!user.isNeedsSetup()) throw BusinessException.of(ErrorCode.BAD_REQUEST, "账号已设置完成");
+        user.completeExternalSetup(username, email, encodedPassword);
+        userRepository.save(user);
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void retireTemporaryAccount(User user) {
+        if (!user.isNeedsSetup()) throw BusinessException.of(ErrorCode.BAD_REQUEST, "仅可合并临时账号");
+        userRepository.delete(user);
+    }
+
     public UserRepository getUserRepository() { return userRepository; }
     private static String optional(String s) { return StringUtils.hasText(s) ? s.trim() : null; }
     private Set<Role> resolveGroups(Set<String> codes) {

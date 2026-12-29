@@ -22,6 +22,7 @@ public final class PermissionCatalog {
     public static final String APIKEY_READ = "apikey:read";
     public static final String ANNOUNCEMENT_WRITE = "announcement:write";
     public static final String AUDIT_READ = "audit:read";
+    public static final String LIFECYCLE_REVIEW = "lifecycle:review";
     public static final String SYSTEM_CONFIG_VIEW = "system:config:view";
     public static final String SYSTEM_CONFIG_EDIT = "system:config:edit";
     private static final Set<String> RETIRED_PERMISSIONS = Set.of();
@@ -44,6 +45,7 @@ public final class PermissionCatalog {
             new PermissionDef(APIKEY_READ, "API密钥", "管理自己的API密钥", "apikey"),
             new PermissionDef(ANNOUNCEMENT_WRITE,"管理公告","发布和管理公告","system"),
             new PermissionDef(AUDIT_READ, "审计日志", "查看与导出审计日志", "system"),
+            new PermissionDef(LIFECYCLE_REVIEW, "复核撤权", "核对应用撤权证据或请求重新投递", "system"),
             new PermissionDef(SYSTEM_CONFIG_VIEW, "查看系统配置", "查看邮件与安全等配置", "system"),
             new PermissionDef(SYSTEM_CONFIG_EDIT, "编辑系统配置", "修改邮件与安全等配置", "system")
     );

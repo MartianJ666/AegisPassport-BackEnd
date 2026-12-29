@@ -6,6 +6,13 @@ build/*
 !build/libs
 build/libs/*
 !build/libs/AegisPassport-BackEnd-*.jar
+build/libs/*-plain.jar
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.jks
 logs
 uploads
 *.log

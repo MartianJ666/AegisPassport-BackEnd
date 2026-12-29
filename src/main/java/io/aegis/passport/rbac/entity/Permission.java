@@ -28,7 +28,8 @@ public class Permission {
     private Long id;
 
     /** e.g. {@code user:read}, {@code system:config:edit}. */
-    @Column(unique = true, nullable = false, length = 100)
+    // A capability has a stable identity. Add a new row for a new capability.
+    @Column(unique = true, nullable = false, updatable = false, length = 100)
     private String code;
 
     @Column(nullable = false, length = 100)

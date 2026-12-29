@@ -3,10 +3,9 @@ package io.aegis.passport.client;
 import io.aegis.passport.client.entity.OAuthClient;
 import io.aegis.passport.common.exception.BusinessException;
 import io.aegis.passport.common.exception.ErrorCode;
-import io.aegis.passport.file.FileStorageService;
 import io.aegis.passport.rbac.RoleRepository;
-import io.aegis.passport.user.UserRepository;
-import io.aegis.passport.user.entity.User;
+import io.aegis.passport.rbac.MemberDirectory;
+import io.aegis.passport.rbac.PolicyMember;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
@@ -22,16 +21,16 @@ import org.springframework.web.multipart.MultipartFile;
 public class OAuthClientService {
 
     private final OAuthClientRepository clientRepo;
-    private final UserRepository userRepo;
+    private final MemberDirectory userRepo;
     private final PasswordEncoder passwordEncoder;
-    private final FileStorageService fileStorage;
+    private final ClientIconStorage fileStorage;
     private final RoleRepository roleRepository;
     private final io.aegis.passport.organization.OrganizationRepository organizationRepository;
 
     @Transactional(readOnly = true)
     public List<OAuthClient> getClientsForUser(String username, boolean admin) {
         if (admin) return clientRepo.findAllByOrderByCreatedAtDesc();
-        User user = userRepo.findByUsername(username)
+        PolicyMember user = userRepo.findByUsername(username)
                 .orElseThrow(() -> BusinessException.of(ErrorCode.USER_NOT_FOUND));
         return clientRepo.findByOwnerId(user.getId());
     }
@@ -43,7 +42,7 @@ public class OAuthClientService {
         requirePersonalPolicyAdmin(req, null, admin);
         String allowedGroups = normalizeAllowedGroups(req.allowedRoles);
         String allowedOrgs=normalizeOrganizations(req.allowedOrganizations),deniedOrgs=normalizeOrganizations(req.deniedOrganizations);
-        User owner = userRepo.findByUsername(username)
+        PolicyMember owner = userRepo.findByUsername(username)
                 .orElseThrow(() -> BusinessException.of(ErrorCode.USER_NOT_FOUND));
         String clientId = "app_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         String rawSecret = UUID.randomUUID().toString().replace("-", "");
@@ -63,7 +62,7 @@ public class OAuthClientService {
                 .requirePkce(req.requirePkce == null || req.requirePkce)
                 .requireConsent(req.requireConsent == null || req.requireConsent)
                 .enabled(req.enabled == null || req.enabled)
-                .owner(owner)
+                .ownerId(owner.getId())
                 .allowedRoles(allowedGroups)
                 .allowedUsers(req.allowedUsers)
                 .deniedUsers(req.deniedUsers).organizationRestricted(Boolean.TRUE.equals(req.organizationRestricted)).allowedOrganizations(allowedOrgs).deniedOrganizations(deniedOrgs)
@@ -119,13 +118,17 @@ public class OAuthClientService {
     private OAuthClient requireOwned(String clientId, String username, boolean admin) {
         OAuthClient client = clientRepo.findForPolicyUpdate(clientId)
                 .orElseThrow(() -> BusinessException.of(ErrorCode.CLIENT_NOT_FOUND));
-        if (!admin && (client.getOwner() == null || !client.getOwner().getUsername().equals(username))) {
+        if (!admin && (client.getOwnerId() == null || userRepo.findByUsername(username)
+                .map(PolicyMember::getId).filter(client.getOwnerId()::equals).isEmpty())) {
             throw BusinessException.of(ErrorCode.FORBIDDEN);
         }
         return client;
     }
 
     private static void requirePersonalPolicyAdmin(ClientRequest req, OAuthClient existing, boolean admin) {
+        if(admin && req.allowedUsers()!=null &&
+            !ClientAccessPolicy.csv(existing==null?null:existing.getAllowedUsers()).containsAll(ClientAccessPolicy.csv(req.allowedUsers())))
+            throw BusinessException.of(ErrorCode.BAD_REQUEST,"新增个人放行请使用限时特批申请");
         if(admin)return;
         if((req.allowedUsers()!=null && !ClientAccessPolicy.csv(req.allowedUsers()).equals(ClientAccessPolicy.csv(existing==null?null:existing.getAllowedUsers())))
             || (req.deniedUsers()!=null && !ClientAccessPolicy.csv(req.deniedUsers()).equals(ClientAccessPolicy.csv(existing==null?null:existing.getDeniedUsers()))))

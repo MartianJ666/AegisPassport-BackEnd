@@ -21,11 +21,11 @@ public class GroupController {
     @RequirePermission({PermissionCatalog.CLIENT_WRITE, PermissionCatalog.USER_WRITE})
     public ResponseEntity<ApiResult<List<GroupOption>>> list() {
         var groups = roleRepository.findAll().stream()
-                .map(role -> new GroupOption(role.getCode(), role.getName()))
+                .map(role -> new GroupOption(role.getCode(), role.getName(),role.getOrganizationId()))
                 .sorted(Comparator.comparing(GroupOption::code))
                 .toList();
         return ResponseEntity.ok(ApiResult.ok(groups));
     }
 
-    public record GroupOption(String code, String name) {}
+    public record GroupOption(String code, String name,Long organizationId) {}
 }

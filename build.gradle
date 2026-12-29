@@ -1,11 +1,11 @@
 plugins {
     id 'java'
-    id 'org.springframework.boot' version '4.1.0'
-    id 'io.spring.dependency-management' version '1.1.7'
+    alias(libs.plugins.boot)
+    alias(libs.plugins.dependencyManagement)
 }
 
 group = 'io.aegis'
-version = '1.0.0'
+version = '1.2.1'
 description = 'AegisPassport backend'
 
 java {
@@ -32,10 +32,12 @@ dependencies {
     // OAuth2 / OIDC authorization server (SAS merged into Spring Security 7.x)
     implementation 'org.springframework.boot:spring-boot-starter-security-oauth2-authorization-server'
 
+    implementation 'org.springframework.security:spring-security-webauthn'
+
     // Stateless access tokens for our own API (JWT)
-    implementation 'io.jsonwebtoken:jjwt-api:0.12.6'
-    runtimeOnly 'io.jsonwebtoken:jjwt-impl:0.12.6'
-    runtimeOnly 'io.jsonwebtoken:jjwt-jackson:0.12.6'
+    implementation libs.jjwt.api
+    runtimeOnly libs.jjwt.impl
+    runtimeOnly libs.jjwt.jackson
 
     // Schema migrations
     implementation 'org.springframework.boot:spring-boot-starter-flyway'
@@ -46,10 +48,10 @@ dependencies {
     runtimeOnly 'com.h2database:h2'
 
     // API docs
-    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.1.0'
+    implementation libs.springdoc
 
     // Rate limiting
-    implementation 'com.bucket4j:bucket4j-core:8.10.1'
+    implementation libs.bucket4j
 
     // Lombok
     compileOnly 'org.projectlombok:lombok'
@@ -61,8 +63,109 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+
 tasks.named('test') {
     useJUnitPlatform()
 }
 
-tasks.withType(JavaCompile).configureEach { options.encoding = "UTF-8" }
+// Lock both compile and runtime graphs. A new release must explicitly update the lock.
+def graphs = ['compileClasspath','runtimeClasspath','annotationProcessor',
+              'testCompileClasspath','testRuntimeClasspath','testAnnotationProcessor']
+configurations.matching { it.name in graphs }.configureEach {
+    resolutionStrategy.activateDependencyLocking()
+}
+dependencyLocking { lockMode = LockMode.STRICT }
+
+tasks.register('verifyPlatform') {
+    group = 'verification'
+    description = 'Check application and test classpaths against the Boot BOM, including WebAuthn.'
+    doLast {
+        def managed = dependencyManagement.managedVersions
+        def required = ['org.springframework.boot:spring-boot',
+                        'org.springframework:spring-core',
+                        'org.springframework.security:spring-security-oauth2-authorization-server',
+                        'org.springframework.security:spring-security-webauthn',
+                        'org.springframework.data:spring-data-jpa',
+                        'org.springframework.data:spring-data-redis',
+                        'org.flywaydb:flyway-mysql','com.mysql:mysql-connector-j']
+        def rows = new TreeMap()
+        graphs.each { name ->
+            def versions = [:]
+            configurations.getByName(name).resolvedConfiguration.resolvedArtifacts.each { artifact ->
+                if (!artifact.file.isFile()) throw new GradleException("Unresolved ${artifact.id}")
+                def id = artifact.moduleVersion.id
+                def key = id.group + ':' + id.name
+                if (id.group == 'org.springframework' || id.group.startsWith('org.springframework.') || key in required) {
+                    if (managed[key] != id.version) {
+                        throw new GradleException("Unexpected platform dependency ${key}:${id.version}, expected ${managed[key]}")
+                    }
+                    versions[key] = id.version
+                    rows[key] = id.version
+                }
+            }
+            if (name in ['runtimeClasspath', 'testRuntimeClasspath'] && !versions.keySet().containsAll(required)) {
+                throw new GradleException("Missing platform components in ${name}: ${required - versions.keySet().toList()}")
+            }
+        }
+        if (rows['org.springframework.boot:spring-boot'] != libs.versions.boot.get()) {
+            throw new GradleException('Boot plugin and library versions differ')
+        }
+        def file = layout.buildDirectory.file('reports/platform.json').get().asFile
+        file.parentFile.mkdirs()
+        file.setText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(rows)) + '\n','UTF-8')
+    }
+}
+tasks.named('check') { dependsOn 'verifyPlatform' }
+tasks.named('bootJar') { dependsOn 'verifyPlatform' }
+
+// Preserve V1..V8 byte for byte on deployed databases. A new database starts with
+// the equivalent Flyway B8 script because MySQL 8.4 rejects the old V8 syntax.
+def bootstrap = tasks.register('mysqlBootstrap') {
+    def firstEight = fileTree('src/main/resources/db/migration') {
+        include((1..8).collect { "V${it}__*.sql".toString() })
+    }
+    inputs.files(firstEight)
+    def out = layout.buildDirectory.file('generated/bootstrap/db/migration/B8__initial_schema.sql')
+    outputs.file(out)
+    doLast {
+        def parts = firstEight.files.sort { it.name }
+        if (parts.size() != 8 || !parts.last().name.startsWith('V8__')) {
+            throw new GradleException('Unexpected initial migration set')
+        }
+        def ddl = parts.collect { migration ->
+            def sql = migration.getText('UTF-8').replace('\r\n','\n')
+            if (!migration.name.startsWith('V8__')) return sql
+            if (sql.trim() != 'ALTER TABLE users ADD COLUMN IF NOT EXISTS credentials_version BIGINT NOT NULL DEFAULT 0;') {
+                throw new GradleException('Historical V8 changed')
+            }
+            return sql.replace('ADD COLUMN IF NOT EXISTS','ADD COLUMN')
+        }.join('\n')
+        def file = out.get().asFile
+        file.parentFile.mkdirs()
+        file.setText(ddl,'UTF-8')
+    }
+}
+// H2 uses Hibernate for entities and the same JDBC-only tables as MySQL.
+def localSchema = tasks.register('localAuxiliarySchema') {
+    def migrations = fileTree('src/main/resources/db/migration') { include 'V*.sql' }
+    inputs.files(migrations)
+    def schema = layout.buildDirectory.file('generated/aux-schema/db/local/schema.sql')
+    outputs.file(schema)
+    doLast {
+        def file = schema.get().asFile
+        file.parentFile.mkdirs()
+        def sql = migrations.files.sort { (it.name =~ /^V(\d+)__/)[0][1].toInteger() }.collect { migration ->
+            def text = migration.getText('UTF-8')
+            if (!text.contains('-- JDBC tables')) return ''
+            return text.split('-- JDBC tables')[1].split('-- End JDBC')[0]
+        }.join('\n')
+        file.setText(sql, 'UTF-8')
+    }
+}
+
+tasks.named('processResources') {
+    dependsOn bootstrap, localSchema
+    from(layout.buildDirectory.dir('generated/bootstrap'))
+    from(layout.buildDirectory.dir('generated/aux-schema'))
+}

@@ -18,6 +18,7 @@ import org.springframework.util.StringUtils;
 public class ExternalAccountService {
     private final ExternalIdentityRepository identities;
     private final UserRepository users;
+    @org.springframework.beans.factory.annotation.Autowired private io.aegis.passport.user.AccountNotifications notices;
 
     @Transactional(readOnly = true)
     public List<ExternalIdentity> listForUser(Long userId) {
@@ -42,6 +43,7 @@ public class ExternalAccountService {
                 .issuer(external.issuer()).providerSubject(external.subject())
                 .displayName(trim(external.displayName(), 100)).avatar(trim(external.avatar(), 500))
                 .lastAuthenticatedAt(Instant.now()).build());
+        notices.notifyTrusted(user,"已绑定第三方登录方式");
     }
 
     @Transactional
@@ -52,6 +54,7 @@ public class ExternalAccountService {
             throw BusinessException.of(ErrorCode.NOT_FOUND);
         }
         identities.delete(identity);
+        notices.notifyAccount(userId,"已解除第三方登录绑定");
     }
 
     private static String trim(String value, int limit) {

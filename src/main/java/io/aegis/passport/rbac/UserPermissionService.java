@@ -18,7 +18,6 @@ public class UserPermissionService {
 
     private final UserPermissionRepository userPermissionRepository;
     private final PermissionRepository permissionRepository;
-    private final PermissionResolver permissionResolver;
 
     /** Direct grants for a user, each tagged with scope, expiry and expired flag. */
     @Transactional(readOnly = true)
@@ -55,7 +54,6 @@ public class UserPermissionService {
                                 .userId(userId).permissionId(perm.getId())
                                 .scope(scope).expiresAt(expiresAt).build())
                 );
-        permissionResolver.evict(userId);
     }
 
     @Transactional
@@ -65,6 +63,5 @@ public class UserPermissionService {
         }
         permissionRepository.findByCode(permissionCode).ifPresent(perm ->
                 userPermissionRepository.deleteByUserIdAndPermissionId(userId, perm.getId()));
-        permissionResolver.evict(userId);
     }
 }

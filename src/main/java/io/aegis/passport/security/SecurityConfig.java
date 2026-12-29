@@ -5,7 +5,8 @@ import com.nimbusds.jose.proc.SecurityContext;
 import io.aegis.passport.audit.AuditLogService;
 import io.aegis.passport.client.OAuthClientRepository;
 import io.aegis.passport.config.PassportProperties;
-import io.aegis.passport.external.NeedsSetupFilter;
+import io.aegis.passport.oauth.OAuthGrantGuard;
+import io.aegis.passport.oauth.OAuthGrantStore;
 import io.aegis.passport.oauth.AuditedOAuth2AuthorizationService;
 import io.aegis.passport.oauth.OidcSigningKeyService; import io.aegis.passport.oauth.OidcUserInfoMapper;
 import java.net.URLEncoder; import java.nio.charset.StandardCharsets;
@@ -27,8 +28,6 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder; import 
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.config.annotation.web.configurers.oauth2.server.authorization.OAuth2AuthorizationServerConfigurer;
-import org.springframework.security.oauth2.server.authorization.InMemoryOAuth2AuthorizationService;
-import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService;
 import org.springframework.security.oauth2.server.authorization.settings.AuthorizationServerSettings;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
@@ -88,13 +87,10 @@ public class SecurityConfig {
     }
     @Bean public PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(); }
     @Bean
-    public OAuth2AuthorizationService oauth2AuthorizationService(
-            OAuthClientRepository clientRepo, AuditLogService auditLogService,
-            io.aegis.passport.user.UserRepository users) {
-        // Wraps the default in-memory store so a code issuance (user authorizing a
-        // login to an app) is recorded in the audit log.
-        return new AuditedOAuth2AuthorizationService(
-                new InMemoryOAuth2AuthorizationService(), auditLogService, clientRepo, users);
+    public AuditedOAuth2AuthorizationService oauth2AuthorizationService(
+            OAuthGrantStore store, AuditLogService auditLogService,
+            OAuthClientRepository clientRepo, OAuthGrantGuard guard) {
+        return new AuditedOAuth2AuthorizationService(store, auditLogService, clientRepo, guard);
     }
     @Bean
     public AuthenticationManager authenticationManager(PassportUserDetailsService userDetailsService, PasswordEncoder passwordEncoder) {
